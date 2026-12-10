@@ -27,6 +27,10 @@ ConnectionGroup::ConnectionGroup(const char *client_id, time_t timestamp)
               id_.begin() + (SRTLA_ID_LEN / 2));
 }
 
+ConnectionGroup::ConnectionGroup(const std::array<char, SRTLA_ID_LEN> &id, const struct sockaddr_storage &origin,
+                                 time_t timestamp)
+    : id_(id), created_at_(timestamp), last_addr_(origin), origin_(origin) {}
+
 ConnectionGroup::~ConnectionGroup() {
     conns_.clear();
 

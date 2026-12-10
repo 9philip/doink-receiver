@@ -1,6 +1,7 @@
 #include "connection_registry.h"
 
 #include <algorithm>
+#include <functional>
 
 #include <spdlog/spdlog.h>
 
@@ -18,22 +19,9 @@ using srtla::utils::NetworkUtils;
 
 namespace {
 
-bool addresses_equal(const struct sockaddr_storage &a, const struct sockaddr_storage &b) {
-    if (a.ss_family != b.ss_family) {
-        return false;
-    }
-
-    if (a.ss_family == AF_INET6) {
-        auto *addr_a = reinterpret_cast<const struct sockaddr_in6 *>(&a);
-        auto *addr_b = reinterpret_cast<const struct sockaddr_in6 *>(&b);
-        return NetworkUtils::constant_time_compare(&addr_a->sin6_addr, &addr_b->sin6_addr, sizeof(struct in6_addr)) == 0 &&
-               addr_a->sin6_port == addr_b->sin6_port;
-    }
-
-    auto *addr_a = reinterpret_cast<const struct sockaddr_in *>(&a);
-    auto *addr_b = reinterpret_cast<const struct sockaddr_in *>(&b);
-    return NetworkUtils::constant_time_compare(&addr_a->sin_addr, &addr_b->sin_addr, sizeof(struct in_addr)) == 0 &&
-           addr_a->sin_port == addr_b->sin_port;
+bool is_v4_mapped(const uint8_t *a) {
+    static const uint8_t prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    return std::memcmp(a, prefix, sizeof prefix) == 0;
 }
 
 bool conn_timed_out(const ConnectionPtr &conn, time_t ts) {
@@ -42,6 +30,36 @@ bool conn_timed_out(const ConnectionPtr &conn, time_t ts) {
 
 } // namespace
 
+size_t AddrKeyHash::operator()(const AddrKey &k) const noexcept {
+    return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char *>(k.b), sizeof k.b));
+}
+
+AddrKey addr_key(const struct sockaddr_storage &addr) {
+    AddrKey k {};
+    if (addr.ss_family == AF_INET6) {
+        auto *in6 = reinterpret_cast<const struct sockaddr_in6 *>(&addr);
+        std::memcpy(k.b, &in6->sin6_addr, 16);
+        std::memcpy(k.b + 16, &in6->sin6_port, 2);
+    } else if (addr.ss_family == AF_INET) {
+        auto *in = reinterpret_cast<const struct sockaddr_in *>(&addr);
+        k.b[10] = 0xff;
+        k.b[11] = 0xff;
+        std::memcpy(k.b + 12, &in->sin_addr, 4);
+        std::memcpy(k.b + 16, &in->sin_port, 2);
+    }
+    return k;
+}
+
+AddrKey ip_key(const struct sockaddr_storage &addr) {
+    AddrKey k = addr_key(addr);
+    k.b[16] = 0;
+    k.b[17] = 0;
+    if (!is_v4_mapped(k.b)) {
+        std::memset(k.b + 8, 0, 8);
+    }
+    return k;
+}
+
 ConnectionRegistry &ConnectionRegistry::instance() {
     static ConnectionRegistry registry;
     return registry;
@@ -49,19 +67,70 @@ ConnectionRegistry &ConnectionRegistry::instance() {
 
 void ConnectionRegistry::add_group(const ConnectionGroupPtr &group) {
     groups_.push_back(group);
+    by_id_[std::string_view(group->id().data(), SRTLA_ID_LEN)] = group;
+    by_ptr_[group.get()] = group;
+    per_ip_[ip_key(group->origin())]++;
+    for (auto &conn : group->connections()) {
+        by_addr_[addr_key(conn->address())] = {group, conn};
+    }
+}
+
+void ConnectionRegistry::unindex(const ConnectionGroupPtr &group) {
+    for (auto &conn : group->connections()) {
+        auto it = by_addr_.find(addr_key(conn->address()));
+        if (it != by_addr_.end() && it->second.first == group) {
+            by_addr_.erase(it);
+        }
+    }
+    by_id_.erase(std::string_view(group->id().data(), SRTLA_ID_LEN));
+    by_ptr_.erase(group.get());
+    auto ip = per_ip_.find(ip_key(group->origin()));
+    if (ip != per_ip_.end() && --ip->second == 0) {
+        per_ip_.erase(ip);
+    }
 }
 
 void ConnectionRegistry::remove_group(const ConnectionGroupPtr &group) {
+    if (by_ptr_.find(group.get()) == by_ptr_.end()) {
+        return;
+    }
+    unindex(group);
     groups_.erase(std::remove(groups_.begin(), groups_.end(), group), groups_.end());
+}
+
+void ConnectionRegistry::add_connection(const ConnectionGroupPtr &group, const ConnectionPtr &conn) {
+    group->add_connection(conn);
+    if (by_ptr_.count(group.get())) {
+        by_addr_[addr_key(conn->address())] = {group, conn};
+    }
+}
+
+ConnectionGroupPtr ConnectionRegistry::find_group_by_ptr(const ConnectionGroup *group) {
+    auto it = by_ptr_.find(group);
+    return it == by_ptr_.end() ? nullptr : it->second;
+}
+
+std::size_t ConnectionRegistry::groups_from_ip(const struct sockaddr_storage &addr) const {
+    auto it = per_ip_.find(ip_key(addr));
+    return it == per_ip_.end() ? 0 : it->second;
+}
+
+std::size_t ConnectionRegistry::pending_count() const {
+    std::size_t n = 0;
+    for (const auto &group : groups_) {
+        n += group->is_established() ? 0 : 1;
+    }
+    return n;
 }
 
 bool ConnectionRegistry::evict_oldest_pending_group() {
     ConnectionGroupPtr oldest;
     for (auto &group : groups_) {
-        if (!group->connections().empty() || group->has_seen_data()) {
+        if (group->is_established()) {
             continue;
         }
-        if (!oldest || group->created_at() < oldest->created_at()) {
+        if (!oldest || (oldest->key_ok() && !group->key_ok()) ||
+            (oldest->key_ok() == group->key_ok() && group->created_at() < oldest->created_at())) {
             oldest = group;
         }
     }
@@ -78,31 +147,18 @@ bool ConnectionRegistry::evict_oldest_pending_group() {
 }
 
 ConnectionGroupPtr ConnectionRegistry::find_group_by_id(const char *id) {
-    for (auto &group : groups_) {
-        if (NetworkUtils::constant_time_compare(group->id().data(), id, SRTLA_ID_LEN) == 0) {
-            return group;
-        }
-    }
-    return nullptr;
+    auto it = by_id_.find(std::string_view(id, SRTLA_ID_LEN));
+    return it == by_id_.end() ? nullptr : it->second;
 }
 
 void ConnectionRegistry::find_by_address(const struct sockaddr_storage *addr,
                                          ConnectionGroupPtr &out_group,
                                          ConnectionPtr &out_conn) {
-    for (auto &group : groups_) {
-        for (auto &conn : group->connections()) {
-            if (addresses_equal(conn->address(), *addr)) {
-                out_group = group;
-                out_conn = conn;
-                return;
-            }
-        }
-
-        if (addresses_equal(group->last_address(), *addr)) {
-            out_group = group;
-            out_conn.reset();
-            return;
-        }
+    auto it = by_addr_.find(addr_key(*addr));
+    if (it != by_addr_.end()) {
+        out_group = it->second.first;
+        out_conn = it->second.second;
+        return;
     }
 
     out_group.reset();
@@ -158,6 +214,10 @@ void ConnectionRegistry::cleanup_inactive(time_t current_time,
             }
 
             if (conn_timed_out(conn, current_time)) {
+                auto indexed = by_addr_.find(addr_key(conn->address()));
+                if (indexed != by_addr_.end() && indexed->second.second == conn) {
+                    by_addr_.erase(indexed);
+                }
                 conn_it = connections.erase(conn_it);
                 removed_connections++;
                 metrics::inc(metrics::CONNECTIONS_REMOVED);
@@ -173,12 +233,16 @@ void ConnectionRegistry::cleanup_inactive(time_t current_time,
             }
         }
 
-        time_t empty_timeout = group->has_seen_data() ? GROUP_TIMEOUT : PENDING_GROUP_TIMEOUT;
-        if (connections.empty() && (group->created_at() + empty_timeout) < current_time) {
+        time_t empty_timeout = group->is_established() ? GROUP_TIMEOUT : PENDING_GROUP_TIMEOUT;
+        bool expired = !group->is_established() && limits.pending_lifetime > 0 &&
+                       (group->created_at() + limits.pending_lifetime) < current_time;
+        if (expired || (connections.empty() && (group->created_at() + empty_timeout) < current_time)) {
+            unindex(group);
             group_it = groups_.erase(group_it);
             removed_groups++;
-            metrics::inc(metrics::GROUPS_REMOVED_IDLE);
-            spdlog::info("[Group: {}] Group removed (no connections)", static_cast<void *>(group.get()));
+            metrics::inc(expired ? metrics::GROUPS_REMOVED_PENDING : metrics::GROUPS_REMOVED_IDLE);
+            spdlog::info("[Group: {}] Group removed ({})", static_cast<void *>(group.get()),
+                         expired ? "never accepted" : "no connections");
         } else {
             if (before_conns != connections.size()) {
                 group->write_socket_info_file();

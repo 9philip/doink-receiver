@@ -4,6 +4,7 @@ project(srtla_rec VERSION 1.0.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/Modules")
 
 include(FetchContent)
+find_package(OpenSSL REQUIRED)
 
 # Fetch and build spdlog statically
 FetchContent_Declare(
@@ -33,12 +34,14 @@ add_library(rec_obj OBJECT
     src/metrics/prometheus.cpp
     src/utils/network_utils.cpp
     src/utils/nak_dedup.cpp
-    src/utils/auth_rate_limiter.cpp)
+    src/utils/auth_rate_limiter.cpp
+    src/doink/cookie.cpp
+    src/doink/key.c)
 
 target_include_directories(rec_obj PUBLIC
     "deps/argparse/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(rec_obj PUBLIC spdlog::spdlog)
+target_link_libraries(rec_obj PUBLIC spdlog::spdlog OpenSSL::Crypto)
 target_compile_features(rec_obj PUBLIC cxx_std_17)
 target_compile_definitions(rec_obj PUBLIC VERSION="${CMAKE_PROJECT_VERSION}")
 
@@ -78,8 +81,13 @@ target_compile_definitions(srtla_send PUBLIC VERSION="${CMAKE_PROJECT_VERSION}")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SRT REQUIRED IMPORTED_TARGET srt)
 find_package(Threads REQUIRED)
-add_executable(doink-srt src/doink-srt.c)
-target_link_libraries(doink-srt PRIVATE PkgConfig::SRT Threads::Threads)
+add_executable(doink-srt src/doink-srt.c src/doink/key.c)
+target_include_directories(doink-srt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(doink-srt PRIVATE PkgConfig::SRT Threads::Threads OpenSSL::Crypto)
+
+add_executable(test_doink src/doink/test_doink.cpp)
+target_link_libraries(test_doink PRIVATE rec_obj common_obj spdlog::spdlog)
+target_compile_options(test_doink PRIVATE -UNDEBUG)
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)

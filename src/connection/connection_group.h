@@ -20,6 +20,7 @@ using srtla::utils::NakHashEntry;
 class ConnectionGroup {
 public:
     ConnectionGroup(const char *client_id, time_t timestamp);
+    ConnectionGroup(const std::array<char, SRTLA_ID_LEN> &id, const struct sockaddr_storage &origin, time_t timestamp);
     ~ConnectionGroup();
 
     const std::array<char, SRTLA_ID_LEN> &id() const { return id_; }
@@ -32,12 +33,6 @@ public:
 
     time_t created_at() const { return created_at_; }
 
-    // True once the group has forwarded at least one real SRT packet. Used to
-    // distinguish authenticated, streaming groups from unauthenticated "ghost"
-    // groups created by a REG1 flood, which are reaped/evicted aggressively.
-    bool has_seen_data() const { return data_seen_; }
-    void mark_data_seen() { data_seen_ = true; }
-
     // True once the SRT server has ACKed media for this group, i.e. the session
     // was accepted and is running. The SRT server (srt-live-server) accepts the
     // handshake before checking stream auth and, on failure, simply closes the
@@ -46,6 +41,12 @@ public:
     // connection rather than a legitimate end-of-stream.
     bool is_established() const { return established_; }
     void mark_established() { established_ = true; }
+    void demote(time_t ts) { established_ = false; key_ok_ = false; created_at_ = ts; }
+
+    bool key_ok() const { return key_ok_; }
+    void set_key_ok() { key_ok_ = true; }
+
+    const struct sockaddr_storage &origin() const { return origin_; }
 
     int srt_socket() const { return srt_sock_; }
     void set_srt_socket(int sock);
@@ -78,8 +79,9 @@ private:
     std::array<char, SRTLA_ID_LEN> id_ {};
     std::vector<ConnectionPtr> conns_;
     time_t created_at_ = 0;
-    bool data_seen_ = false;
     bool established_ = false;
+    bool key_ok_ = false;
+    struct sockaddr_storage origin_ {};
     int srt_sock_ = -1;
     struct sockaddr_storage last_addr_ {};
 

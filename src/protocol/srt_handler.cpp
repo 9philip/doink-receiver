@@ -75,6 +75,9 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
 
     char buf[MTU];
     int n = recv(group->srt_socket(), buf, MTU, 0);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        return;
+    }
     if (n >= SRT_MIN_LEN) {
         metrics::inc(metrics::SRT_PACKETS_RECEIVED);
         metrics::inc(metrics::SRT_BYTES_RECEIVED, static_cast<uint64_t>(n));
@@ -165,6 +168,12 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
                           port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&group->last_address()))),
                           static_cast<void *>(group.get()));
         }
+    }
+
+    if (!failed_auth && is_srt_shutdown(buf, n) && group->is_established()) {
+        time_t now = 0;
+        get_seconds(&now);
+        group->demote(now);
     }
 
     if (failed_auth) {

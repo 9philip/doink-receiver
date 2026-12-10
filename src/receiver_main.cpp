@@ -12,6 +12,8 @@
 #include <string>
 
 #include "connection/connection_registry.h"
+#include "doink/cookie.h"
+#include "doink/key.h"
 #include "metrics/prometheus.h"
 #include "protocol/srt_handler.h"
 #include "protocol/srtla_handler.h"
@@ -72,6 +74,21 @@ int main(int argc, char **argv) {
       .help("Also export per-connection metrics (one series set per client address)")
       .default_value(false)
       .implicit_value(true);
+  args.add_argument("--key_secret_file")
+      .help("Hex secret that signs publish keys; refuse unsigned keys when set")
+      .default_value(std::string{});
+  args.add_argument("--max_pending_groups")
+      .help("Groups waiting for the SRT server to accept them")
+      .default_value(1000)
+      .scan<'d', int>();
+  args.add_argument("--max_groups_per_ip")
+      .help("Groups one source address (IPv6 /64) may hold, 0 for no limit")
+      .default_value(0)
+      .scan<'d', int>();
+  args.add_argument("--pending_lifetime")
+      .help("Seconds a group may wait for the SRT server to accept it, 0 for no limit")
+      .default_value(10)
+      .scan<'d', int>();
   args.add_argument("--log_level")
       .help("Set logging level (trace, debug, info, warn, error, critical)")
       .default_value(std::string{"info"});
@@ -91,6 +108,15 @@ int main(int argc, char **argv) {
   const uint16_t metrics_port = args.get<uint16_t>("--metrics_port");
   const std::string metrics_bind = args.get<std::string>("--metrics_bind");
   const bool metrics_detail = args.get<bool>("--metrics_detail");
+  const std::string key_secret_file = args.get<std::string>("--key_secret_file");
+  srtla::limits.max_pending_groups = args.get<int>("--max_pending_groups");
+  srtla::limits.max_groups_per_ip = args.get<int>("--max_groups_per_ip");
+  srtla::limits.pending_lifetime = args.get<int>("--pending_lifetime");
+  if (!key_secret_file.empty() && doink_key_load(key_secret_file.c_str()) != 0) {
+    std::cerr << "cannot read --key_secret_file" << std::endl;
+    std::exit(1);
+  }
+  doink::cookie_init();
 
   if (log_level == "trace") {
     spdlog::set_level(spdlog::level::trace);
@@ -211,7 +237,7 @@ int main(int argc, char **argv) {
       } else {
         auto raw_group = static_cast<srtla::connection::ConnectionGroup *>(
             events[i].data.ptr);
-        auto shared_group = registry.find_group_by_id(raw_group->id().data());
+        auto shared_group = registry.find_group_by_ptr(raw_group);
         if (shared_group) {
           srt_handler.handle_srt_data(shared_group);
         }

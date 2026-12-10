@@ -30,6 +30,7 @@ private:
 
     int register_group(const struct sockaddr_storage *addr, const char *buffer, time_t ts);
     int register_connection(const struct sockaddr_storage *addr, const char *buffer, time_t ts);
+    connection::ConnectionGroupPtr admit_group(const struct sockaddr_storage *addr, const char *id, time_t ts);
     void register_packet(connection::ConnectionGroupPtr group,
                          const connection::ConnectionPtr &conn,
                          int32_t sn);

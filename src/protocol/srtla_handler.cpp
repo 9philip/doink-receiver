@@ -15,6 +15,8 @@ extern "C" {
 #include "../common.h"
 }
 
+#include "../doink/cookie.h"
+#include "../doink/key.h"
 #include "../metrics/prometheus.h"
 #include "../quality/quality_evaluator.h"
 
@@ -145,9 +147,27 @@ void SRTLAHandler::process_single_packet(const char *buf, int n,
         return;
     }
 
-    // Real SRT traffic: promote the group out of "pending" so it is no longer
-    // subject to aggressive ghost-group reaping or eviction under a REG1 flood.
-    group->mark_data_seen();
+    if (doink_key_enabled() && !group->key_ok()) {
+        if (get_srt_type(const_cast<char *>(buf), n) != SRT_TYPE_HANDSHAKE) {
+            return;
+        }
+        char sid[DOINK_SID_MAX];
+        int found = doink_hs_streamid(buf, n, sid, sizeof sid);
+        if (found == 1 && doink_streamid_ok(sid)) {
+            group->set_key_ok();
+        } else if (found >= 0) {
+            char reject[64];
+            if (doink_hs_reject(buf, n, reject, 1403) > 0) {
+                sendto(srtla_socket_, reject, sizeof reject, 0,
+                       reinterpret_cast<const struct sockaddr *>(srtla_addr), kAddrLen);
+            }
+            rate_limiter_.record_failure(*srtla_addr, ts);
+            metrics::inc(metrics::GROUPS_REMOVED_KEY);
+            registry_.remove_group(group);
+            return;
+        }
+    }
+
     group->set_last_address(*srtla_addr);
     metrics_.on_packet_received(conn, static_cast<size_t>(n));
 
@@ -218,44 +238,11 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
         return -1;
     }
 
-    // When the group table is full, try to reclaim a slot from a ghost group
-    // (registered but never streamed) before rejecting. This keeps an
-    // unauthenticated REG1 flood from locking out the real broadcaster: its
-    // REG1 evicts the oldest ghost, and once it completes REG2 and starts
-    // streaming the group is marked as having data and is no longer evictable.
-    if (registry_.groups().size() >= MAX_GROUPS && !registry_.evict_oldest_pending_group()) {
-        uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
-        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
-               reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
-        metrics::inc(metrics::GROUP_REG_TABLE_FULL);
-        spdlog::error("[{}:{}] Group registration failed: Max groups reached",
-                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
-                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))));
-        return -1;
-    }
-
-    ConnectionGroupPtr existing_group;
-    ConnectionPtr existing_conn;
-    registry_.find_by_address(addr, existing_group, existing_conn);
-    if (existing_group) {
-        uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
-        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
-               reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
-        metrics::inc(metrics::GROUP_REG_DUP_ADDR);
-        spdlog::error("[{}:{}] Group registration failed: Remote address already registered",
-                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
-                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))));
-        return -1;
-    }
-
-    char *client_id = const_cast<char *>(buffer + 2);
-    auto group = std::make_shared<srtla::connection::ConnectionGroup>(client_id, ts);
-    group->set_last_address(*addr);
-
     char out_buf[SRTLA_TYPE_REG2_LEN];
     uint16_t header = htobe16(SRTLA_TYPE_REG2);
     std::memcpy(out_buf, &header, sizeof(header));
-    std::memcpy(out_buf + sizeof(header), group->id().data(), SRTLA_ID_LEN);
+    std::memcpy(out_buf + sizeof(header), buffer + 2, SRTLA_ID_LEN / 2);
+    doink::cookie_make(buffer + 2, static_cast<uint32_t>(ts), out_buf + sizeof(header) + SRTLA_ID_LEN / 2);
 
     int ret = pad_sendto(srtla_socket_, &out_buf, sizeof(out_buf), 0,
                      reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
@@ -267,27 +254,63 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
         return -1;
     }
 
-    registry_.add_group(group);
     metrics::inc(metrics::GROUP_REGISTRATIONS);
+    return 0;
+}
+
+ConnectionGroupPtr SRTLAHandler::admit_group(const struct sockaddr_storage *addr, const char *id, time_t ts) {
+    auto refuse = [&](metrics::Counter why, const char *what) -> ConnectionGroupPtr {
+        uint16_t header = htobe16(why == metrics::CONN_REG_NO_GROUP ? SRTLA_TYPE_REG_NGP : SRTLA_TYPE_REG_ERR);
+        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
+                   reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
+        metrics::inc(why);
+        spdlog::warn("[{}:{}] Group registration failed: {}",
+                     print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
+                     port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))), what);
+        return nullptr;
+    };
+
+    if (!doink::cookie_valid(id, static_cast<uint32_t>(ts))) {
+        return refuse(metrics::CONN_REG_NO_GROUP, "unknown or expired group id");
+    }
+    if (rate_limiter_.is_blocked(*addr, ts)) {
+        return refuse(metrics::GROUP_REG_THROTTLED, "source throttled");
+    }
+    ConnectionGroupPtr existing_group;
+    ConnectionPtr existing_conn;
+    registry_.find_by_address(addr, existing_group, existing_conn);
+    if (existing_group) {
+        return refuse(metrics::GROUP_REG_DUP_ADDR, "remote address already registered");
+    }
+    if (limits.max_groups_per_ip > 0 &&
+        registry_.groups_from_ip(*addr) >= static_cast<std::size_t>(limits.max_groups_per_ip)) {
+        return refuse(metrics::GROUP_REG_IP_LIMIT, "too many groups from this address");
+    }
+    if ((registry_.pending_count() >= static_cast<std::size_t>(limits.max_pending_groups) ||
+         registry_.groups().size() >= static_cast<std::size_t>(MAX_GROUPS + limits.max_pending_groups)) &&
+        !registry_.evict_oldest_pending_group()) {
+        return refuse(metrics::GROUP_REG_TABLE_FULL, "group table full");
+    }
+
+    std::array<char, SRTLA_ID_LEN> full_id;
+    std::memcpy(full_id.data(), id, SRTLA_ID_LEN);
+    auto group = std::make_shared<srtla::connection::ConnectionGroup>(full_id, *addr, ts);
+    registry_.add_group(group);
     spdlog::info("[{}:{}] [Group: {}] Group registered",
                  print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
                  port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
                  static_cast<void *>(group.get()));
-    return 0;
+    return group;
 }
 
 int SRTLAHandler::register_connection(const struct sockaddr_storage *addr, const char *buffer, time_t ts) {
     const uint8_t *id = reinterpret_cast<const uint8_t *>(buffer + 2);
     auto group = find_group_by_id(registry_, id);
     if (!group) {
-        uint16_t header = htobe16(SRTLA_TYPE_REG_NGP);
-        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
-               reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
-        metrics::inc(metrics::CONN_REG_NO_GROUP);
-        spdlog::error("[{}:{}] Connection registration failed: No group found",
-                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
-                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))));
-        return -1;
+        group = admit_group(addr, reinterpret_cast<const char *>(id), ts);
+        if (!group) {
+            return -1;
+        }
     }
 
     ConnectionGroupPtr tmp_group;
@@ -336,7 +359,7 @@ int SRTLAHandler::register_connection(const struct sockaddr_storage *addr, const
     }
 
     if (!already_registered) {
-        group->add_connection(conn);
+        registry_.add_connection(group, conn);
     }
     group->write_socket_info_file();
     group->set_last_address(*addr);

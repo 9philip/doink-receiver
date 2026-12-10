@@ -18,6 +18,13 @@ namespace srtla {
 inline constexpr int MAX_CONNS_PER_GROUP = 16;
 inline constexpr int MAX_GROUPS = 200;
 
+struct Limits {
+  int max_pending_groups = 1000;
+  int max_groups_per_ip = 0;
+  int pending_lifetime = 10;
+};
+inline Limits limits;
+
 inline constexpr int CLEANUP_PERIOD = 3;
 inline constexpr int GROUP_TIMEOUT = 30;
 // Groups that registered (REG1) but never forwarded real SRT data are reaped

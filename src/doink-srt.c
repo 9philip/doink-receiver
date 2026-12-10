@@ -16,8 +16,10 @@
 #include <sys/un.h>
 #include <poll.h>
 
+#include "doink/key.h"
+
 #define MAX_SESS 64
-#define KEY_MAX 140
+#define KEY_MAX DOINK_KEY_MAX
 
 typedef struct {
   char key[KEY_MAX];
@@ -60,25 +62,6 @@ static void write_count(void) {
   if (!f) return;
   fprintf(f, "%d\n", n); fclose(f);
   rename(tmp, "/run/doink-srt/sessions");
-}
-
-static int key_from_streamid(const char *sid, char *out, size_t n) {
-  const char *k = NULL; size_t len = 0;
-  if (!strncmp(sid, "publish:", 8)) { k = sid + 8; len = strlen(k); }
-  else if (!strncmp(sid, "#!::", 4)) {
-    for (const char *f = sid + 4; *f; ) {
-      const char *e = strchr(f, ','); size_t fl = e ? (size_t)(e - f) : strlen(f);
-      if (fl >= 2 && !strncmp(f, "m=", 2) && !(fl == 9 && !strncmp(f, "m=publish", 9))) return 0;
-      if (fl > 2 && !strncmp(f, "r=", 2)) { k = f + 2; len = fl - 2; }
-      f += fl; if (*f == ',') f++;
-    }
-    if (!k) return 0;
-  } else if (!strncmp(sid, "read:", 5)) return 0;
-  else { k = sid; len = strlen(k); }
-  if (!len || len >= n) return 0;
-  if (len < 35 || len > 131 || strncmp(k, "dk_", 3)) return 0;
-  for (size_t i = 0; i < len; i++) { char c = k[i]; if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0; }
-  memcpy(out, k, len); out[len] = 0; return 1;
 }
 
 static void end_session(sess_t *s, const char *why) {
@@ -242,9 +225,8 @@ static void *session_thread(void *arg) {
 }
 
 static int listen_cb(void *opaq, SRTSOCKET ns, int hsversion, const struct sockaddr *peer, const char *streamid) {
-  (void)opaq; (void)ns; (void)hsversion; (void)peer;
-  char key[KEY_MAX];
-  if (!streamid || !key_from_streamid(streamid, key, sizeof key)) { logf_("rejecting a streamid that names no publish key"); return -1; }
+  (void)opaq; (void)hsversion; (void)peer;
+  if (!streamid || !doink_streamid_ok(streamid)) { srt_setrejectreason(ns, 1403); return -1; }
   return 0;
 }
 
@@ -253,7 +235,7 @@ static void on_accept(SRTSOCKET ns, const struct sockaddr_in *peer) {
   if (srt_getsockflag(ns, SRTO_STREAMID, sid, &len) == SRT_ERROR) { srt_close(ns); return; }
   sid[len < (int)sizeof sid ? len : (int)sizeof sid - 1] = 0;
   char key[KEY_MAX];
-  if (!key_from_streamid(sid, key, sizeof key)) { srt_close(ns); return; }
+  if (!doink_key_from_streamid(sid, key, sizeof key)) { srt_close(ns); return; }
   char ip[64]; inet_ntop(AF_INET, &peer->sin_addr, ip, sizeof ip);
   char tag[11]; tag_of(key, tag);
   pthread_mutex_lock(&lock);
@@ -284,6 +266,7 @@ int main(int argc, char **argv) {
   if (batch_max > 65536) batch_max = 65536;
   if (getenv("STATS_EVERY")) stats_every = atoi(getenv("STATS_EVERY"));
   if (getenv("FORWARD_LATENCY_MS")) fwd_latency = atoi(getenv("FORWARD_LATENCY_MS"));
+  if (getenv("KEY_SECRET_FILE") && *getenv("KEY_SECRET_FILE") && doink_key_load(getenv("KEY_SECRET_FILE")) != 0) { logf_("cannot read KEY_SECRET_FILE"); return 1; }
   for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], "--listen")) listen_addr = argv[++i];
   const char *colon = strrchr(listen_addr, ':');
   int port = colon ? atoi(colon + 1) : atoi(listen_addr);
