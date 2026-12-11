@@ -56,6 +56,46 @@ static void tag_of(const char *key, char *out) {
   snprintf(out, 11, "%010llx", h & 0xffffffffffULL);
 }
 
+#define REFUSED_MAX 256
+#define REFUSED_SECS 600
+
+static struct { unsigned long long h; time_t until; } refused[REFUSED_MAX];
+static pthread_mutex_t refused_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned long long key_hash(const char *key) {
+  unsigned long long h = 1469598103934665603ULL;
+  for (const char *p = key; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ULL; }
+  return h;
+}
+
+static void refused_add(const char *key) {
+  unsigned long long h = key_hash(key);
+  time_t now = time(NULL);
+  pthread_mutex_lock(&refused_lock);
+  int slot = 0;
+  for (int i = 0; i < REFUSED_MAX; i++) {
+    if (refused[i].h == h || refused[i].until <= now) { slot = i; break; }
+    if (refused[i].until < refused[slot].until) slot = i;
+  }
+  refused[slot].h = h; refused[slot].until = now + REFUSED_SECS;
+  pthread_mutex_unlock(&refused_lock);
+}
+
+static int refused_has(const char *key) {
+  unsigned long long h = key_hash(key);
+  time_t now = time(NULL);
+  int hit = 0;
+  pthread_mutex_lock(&refused_lock);
+  for (int i = 0; i < REFUSED_MAX && !hit; i++) hit = refused[i].h == h && refused[i].until > now;
+  pthread_mutex_unlock(&refused_lock);
+  return hit;
+}
+
+static int gateway_refused(int gfd) {
+  char ans[16] = {0};
+  return gfd >= 0 && recv(gfd, ans, sizeof ans - 1, MSG_DONTWAIT) > 0 && !strncmp(ans, "refused", 7);
+}
+
 static void write_count(void) {
   int n = 0;
   for (int i = 0; i < MAX_SESS; i++) if (sessions[i].used) n++;
@@ -144,11 +184,12 @@ static void *session_thread(void *arg) {
   srt_setsockflag(sock, SRTO_RCVTIMEO, &tmo, sizeof tmo);
   time_t checked = time(NULL), lastData = time(NULL);
   SRTSOCKET fwd = SRT_INVALID_SOCK;
+  char mykey[KEY_MAX] = {0};
   {
     char key[KEY_MAX];
     pthread_mutex_lock(&lock);
     int mine = s->used && s->gen == gen;
-    if (mine) memcpy(key, s->key, sizeof key);
+    if (mine) { memcpy(key, s->key, sizeof key); memcpy(mykey, s->key, sizeof mykey); }
     pthread_mutex_unlock(&lock);
     if (!mine) return NULL;
     target_t r; int forwarded = forward_lookup(key, &r);
@@ -177,7 +218,14 @@ static void *session_thread(void *arg) {
         if (srt_bstats(sock, &st, 0) == 0) logf_("%s: stats recv %lld lost %d dropped %d belated %d", s->tag, (long long)st.pktRecvTotal, st.pktRcvLossTotal, st.pktRcvDropTotal, st.pktRcvBelated);
       }
       int gone = 0; const char *why = NULL;
-      if (gfd >= 0) { struct pollfd pf = { gfd, POLLRDHUP, 0 }; if (poll(&pf, 1, 0) > 0 && (pf.revents & (POLLRDHUP | POLLHUP | POLLERR))) { gone = 1; why = "gateway ended the publish"; } }
+      if (gfd >= 0) {
+        struct pollfd pf = { gfd, POLLIN | POLLRDHUP, 0 };
+        if (poll(&pf, 1, 0) > 0) {
+          if ((pf.revents & POLLIN) && gateway_refused(gfd)) {
+            refused_add(mykey); gone = 1; why = "gateway refused the key";
+          } else if (pf.revents & (POLLRDHUP | POLLHUP | POLLERR)) { gone = 1; why = "gateway ended the publish"; }
+        }
+      }
       if (fwd != SRT_INVALID_SOCK && srt_getsockstate(fwd) != SRTS_CONNECTED) { gone = 1; why = "forward connection lost, closing the publisher"; }
       if (now - lastData > 30) { gone = 1; why = "no data for 30 s"; }
       if (gone) {
@@ -197,7 +245,11 @@ static void *session_thread(void *arg) {
         if (s->used && s->gen == gen && s->gfd >= 0) {
           ssize_t w = write(s->gfd, batch, batched);
           if (w > 0) { memmove(batch, batch + w, batched - w); batched -= w; if (!batched) firstAt.tv_sec = 0; else clock_gettime(CLOCK_MONOTONIC, &firstAt); }
-          else if (w < 0 && errno != EAGAIN) { end_session(s, "gateway ended the publish"); s->used = 0; write_count(); fail = 1; }
+          else if (w < 0 && errno != EAGAIN) {
+            int no = gateway_refused(s->gfd);
+            if (no) refused_add(mykey);
+            end_session(s, no ? "gateway refused the key" : "gateway ended the publish"); s->used = 0; write_count(); fail = 1;
+          }
         } else fail = 1;
         pthread_mutex_unlock(&lock);
         if (fail) break;
@@ -228,7 +280,8 @@ static void *session_thread(void *arg) {
 
 static int listen_cb(void *opaq, SRTSOCKET ns, int hsversion, const struct sockaddr *peer, const char *streamid) {
   (void)opaq; (void)hsversion; (void)peer;
-  if (!streamid || !doink_streamid_ok(streamid)) { srt_setrejectreason(ns, 1403); return -1; }
+  char key[KEY_MAX];
+  if (!streamid || !doink_streamid_ok(streamid) || !doink_key_from_streamid(streamid, key, sizeof key) || refused_has(key)) { srt_setrejectreason(ns, 1403); return -1; }
   return 0;
 }
 
