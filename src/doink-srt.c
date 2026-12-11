@@ -30,6 +30,7 @@ typedef struct {
   SRTSOCKET fwd;
   int gen;
   int used;
+  unsigned peer;
 } sess_t;
 
 static sess_t sessions[MAX_SESS];
@@ -231,7 +232,7 @@ static int listen_cb(void *opaq, SRTSOCKET ns, int hsversion, const struct socka
   return 0;
 }
 
-static void on_accept(SRTSOCKET ns, const struct sockaddr_in *peer) {
+static void on_accept(SRTSOCKET ns, const struct sockaddr_in *peer, int ext) {
   char sid[512]; int len = sizeof sid;
   if (srt_getsockflag(ns, SRTO_STREAMID, sid, &len) == SRT_ERROR) { srt_close(ns); return; }
   sid[len < (int)sizeof sid ? len : (int)sizeof sid - 1] = 0;
@@ -248,6 +249,7 @@ static void on_accept(SRTSOCKET ns, const struct sockaddr_in *peer) {
   memset(s, 0, sizeof *s);
   strncpy(s->key, key, sizeof s->key - 1); memcpy(s->tag, tag, sizeof s->tag);
   s->sock = ns; s->gfd = -1; s->fwd = SRT_INVALID_SOCK; s->used = 1; s->gen = ++gen_counter;
+  s->peer = ext ? (ntohl(peer->sin_addr.s_addr) & 0xffffu) << 16 | ntohs(peer->sin_port) : 0;
   logf_("%s: publisher %s connected", tag, ip);
   write_count();
   pthread_t th;
@@ -263,6 +265,7 @@ static int ext_fd = -1;
 static SRTSOCKET listeners[2];
 static int nlisteners = 0;
 static int eid = -1;
+static SRTSOCKET ext_listener = SRT_INVALID_SOCK;
 static pthread_t runner;
 
 static SRTSOCKET make_listener(const struct sockaddr_in *sa, int udp) {
@@ -309,6 +312,7 @@ static int setup(void) {
     SRTSOCKET ls = make_listener(NULL, ext_fd);
     if (ls == SRT_INVALID_SOCK) return -1;
     listeners[nlisteners++] = ls;
+    ext_listener = ls;
     srt_epoll_add_usock(eid, ls, &ev);
     logf_("taking srtla groups in process, gateway %s", gateway_path);
   }
@@ -326,7 +330,7 @@ static void *serve(void *arg) {
       SRTSOCKET ns = srt_accept(rd[i], (struct sockaddr *)&peer, &plen);
       if (ns == SRT_INVALID_SOCK) { if (srt_getlasterror(NULL) == SRT_EASYNCRCV) continue; logf_("accept: %s", srt_getlasterror_str()); usleep(200000); continue; }
       int yes = 1; srt_setsockflag(ns, SRTO_RCVSYN, &yes, sizeof yes);
-      on_accept(ns, &peer);
+      on_accept(ns, &peer, rd[i] == ext_listener);
     }
   }
   srt_epoll_release(eid);
@@ -343,6 +347,15 @@ int doink_srt_start(const char *listen, int udp) {
   ext_fd = udp;
   if (setup() != 0) return -1;
   return pthread_create(&runner, NULL, serve, NULL) == 0 ? 0 : -1;
+}
+
+int doink_srt_tag_for(unsigned peer, char *out) {
+  int found = 0;
+  pthread_mutex_lock(&lock);
+  for (int i = 0; i < MAX_SESS && !found; i++)
+    if (sessions[i].used && sessions[i].peer == peer) { memcpy(out, sessions[i].tag, sizeof sessions[i].tag); found = 1; }
+  pthread_mutex_unlock(&lock);
+  return found;
 }
 
 void doink_srt_stop(void) {

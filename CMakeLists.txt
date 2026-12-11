@@ -65,6 +65,7 @@ add_library(rec_obj OBJECT
     src/doink/bridge.cpp
     src/doink/cookie.cpp
     src/doink/key.c
+    src/doink/link_stats.cpp
     src/doink-srt.c)
 
 target_include_directories(rec_obj PUBLIC

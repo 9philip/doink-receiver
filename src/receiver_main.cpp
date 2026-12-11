@@ -16,6 +16,7 @@
 #include "doink/bridge.h"
 #include "doink/cookie.h"
 #include "doink/key.h"
+#include "doink/link_stats.h"
 #include "doink/srt_server.h"
 #include "metrics/prometheus.h"
 #include "protocol/srt_handler.h"
@@ -69,6 +70,9 @@ int main(int argc, char **argv) {
   args.add_argument("--srt_listen")
       .help("Run the SRT server in this process, taking direct SRT on host:port and SRTLA groups without a socket hop")
       .default_value(std::string{});
+  args.add_argument("--link_stats")
+      .help("With --srt_listen, write per-link stats of each SRTLA stream to this JSON file every 2 seconds")
+      .default_value(std::string{});
   args.add_argument("--metrics_port")
       .help("Port to serve Prometheus metrics on over HTTP (0 disables)")
       .default_value(static_cast<uint16_t>(0))
@@ -116,6 +120,7 @@ int main(int argc, char **argv) {
   const bool metrics_detail = args.get<bool>("--metrics_detail");
   const std::string key_secret_file = args.get<std::string>("--key_secret_file");
   const std::string srt_listen = args.get<std::string>("--srt_listen");
+  const std::string link_stats = args.get<std::string>("--link_stats");
   srtla::limits.max_pending_groups = args.get<int>("--max_pending_groups");
   srtla::limits.max_groups_per_ip = args.get<int>("--max_groups_per_ip");
   srtla::limits.pending_lifetime = args.get<int>("--pending_lifetime");
@@ -228,6 +233,7 @@ int main(int argc, char **argv) {
       [&srtla_handler](const srtla::connection::ConnectionPtr &conn,
                        time_t ts) { srtla_handler.send_keepalive(conn, ts); };
 
+  time_t link_stats_at = 0;
   while (true) {
     struct epoll_event events[MAX_EPOLL_EVENTS];
     int eventcnt = epoll_wait(epoll_fd, events, MAX_EPOLL_EVENTS, 1000);
@@ -271,6 +277,10 @@ int main(int argc, char **argv) {
 
     registry.cleanup_inactive(ts, keepalive_callback);
     rate_limiter.cleanup(ts);
+    if (in_process && !link_stats.empty() && ts - link_stats_at >= 2) {
+      link_stats_at = ts;
+      doink::write_link_stats(link_stats.c_str(), registry, ts);
+    }
     for (auto &group : registry.groups()) {
       quality_evaluator.evaluate_group(group, ts);
       load_balancer.adjust_weights(group, ts);
