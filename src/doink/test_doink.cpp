@@ -4,10 +4,12 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <sys/epoll.h>
 #include <unistd.h>
 
 #include "../connection/connection_registry.h"
 #include "../receiver_config.h"
+#include "bridge.h"
 #include "cookie.h"
 #include "key.h"
 
@@ -150,6 +152,28 @@ int main() {
     registry.remove_group(c);
     assert(registry.groups().empty());
     assert(registry.groups_from_ip(v4("10.0.0.2", 9)) == 0);
+
+    doink::Bridge bridge;
+    int ep = epoll_create1(0);
+    assert(bridge.start(ep, &bridge));
+    struct sockaddr_in sa;
+    doink::Bridge::addr_of(0x12345, sa);
+    assert(doink::Bridge::id_of(reinterpret_cast<struct sockaddr *>(&sa)) == 0x12345);
+    char wire[40];
+    for (int i = 0; i < 40; i++) wire[i] = static_cast<char>(i);
+    assert(bridge.push(0x12345, wire, 40));
+    char hdr[16], body[64];
+    struct iovec iov[2] = {{hdr, 16}, {body, 64}};
+    struct sockaddr_storage from {};
+    assert(bridge.to_srt(reinterpret_cast<struct sockaddr *>(&from), iov, 2, 10) == 40);
+    assert(doink::Bridge::id_of(reinterpret_cast<struct sockaddr *>(&from)) == 0x12345);
+    assert(hdr[15] == 15 && body[0] == 16 && body[23] == 39);
+    assert(bridge.to_srt(reinterpret_cast<struct sockaddr *>(&from), iov, 2, 10) == 0);
+    assert(bridge.from_srt(reinterpret_cast<struct sockaddr *>(&sa), iov, 2) == 80);
+    auto &out = bridge.take();
+    assert(out.size() == 1 && out[0].id == 0x12345 && out[0].len == 80 && out[0].data[16] == 16);
+    assert(bridge.take().empty());
+    close(ep);
 
     std::cout << "test_doink: ok" << std::endl;
     return 0;

@@ -312,9 +312,9 @@ std::string Exporter::render(time_t now) const {
         out += '\n';
 
         for (const auto &group : groups) {
-            const uint16_t group_port = group->srt_socket() >= 0
+            const uint32_t group_port = group->srt_socket() >= 0
                                             ? utils::NetworkUtils::get_local_port(group->srt_socket())
-                                            : 0;
+                                            : group->downstream_id();
             for (const auto &conn : group->connections()) {
                 out += def.name;
                 out += "{group=\"";

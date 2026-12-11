@@ -64,9 +64,10 @@ SRTHandler::SRTHandler(int srtla_socket,
                        const struct sockaddr_storage &srt_addr,
                        int epoll_fd,
                        connection::ConnectionRegistry &registry,
-                       utils::AuthRateLimiter &rate_limiter)
+                       utils::AuthRateLimiter &rate_limiter,
+                       doink::Bridge *bridge)
     : srtla_socket_(srtla_socket), srt_addr_(srt_addr), epoll_fd_(epoll_fd),
-      registry_(registry), rate_limiter_(rate_limiter) {}
+      registry_(registry), rate_limiter_(rate_limiter), bridge_(bridge) {}
 
 void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
     if (!group) {
@@ -78,6 +79,19 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         return;
     }
+    handle_srt_packet(group, buf, n);
+}
+
+void SRTHandler::handle_bridge() {
+    for (auto &p : bridge_->take()) {
+        auto group = registry_.find_group_by_downstream(p.id);
+        if (group && p.len >= SRT_MIN_LEN) {
+            handle_srt_packet(group, p.data, p.len);
+        }
+    }
+}
+
+void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *buf, int n) {
     if (n >= SRT_MIN_LEN) {
         metrics::inc(metrics::SRT_PACKETS_RECEIVED);
         metrics::inc(metrics::SRT_BYTES_RECEIVED, static_cast<uint64_t>(n));
@@ -159,7 +173,7 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
                          static_cast<void *>(group.get()), sent, msg_count);
         }
     } else {
-        int ret = pad_sendto(srtla_socket_, &buf, n, 0,
+        int ret = pad_sendto(srtla_socket_, buf, n, 0,
                          reinterpret_cast<const struct sockaddr *>(&group->last_address()), sizeof(struct sockaddr_storage));
         if (ret != n) {
             metrics::inc(metrics::SEND_ERR_DOWNSTREAM);
@@ -193,6 +207,21 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
 // failure drops the packet and keeps the group (forward_policy.h); any other
 // failure ends the group. Returns false only when the group was removed.
 bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length) {
+    if (bridge_) {
+        if (!group->downstream_id()) {
+            do {
+                ++next_downstream_;
+            } while (!(next_downstream_ & 0xffff) || registry_.find_group_by_downstream(next_downstream_));
+            registry_.set_downstream(group, next_downstream_);
+        }
+        if (bridge_->push(group->downstream_id(), buffer, length)) {
+            metrics::inc(metrics::FORWARDED_PACKETS);
+            metrics::inc(metrics::FORWARDED_BYTES, static_cast<uint64_t>(length));
+        } else {
+            metrics::inc(metrics::FORWARD_DROPPED);
+        }
+        return true;
+    }
     if (!ensure_group_socket(group)) {
         return false;
     }

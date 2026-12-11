@@ -7,13 +7,16 @@
 #include <argparse/argparse.hpp>
 #include <spdlog/spdlog.h>
 
+#include <csignal>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
 #include "connection/connection_registry.h"
+#include "doink/bridge.h"
 #include "doink/cookie.h"
 #include "doink/key.h"
+#include "doink/srt_server.h"
 #include "metrics/prometheus.h"
 #include "protocol/srt_handler.h"
 #include "protocol/srtla_handler.h"
@@ -63,6 +66,9 @@ int main(int argc, char **argv) {
       .help("Port of the downstream SRT server")
       .default_value(static_cast<uint16_t>(4001))
       .scan<'d', uint16_t>();
+  args.add_argument("--srt_listen")
+      .help("Run the SRT server in this process, taking direct SRT on host:port and SRTLA groups without a socket hop")
+      .default_value(std::string{});
   args.add_argument("--metrics_port")
       .help("Port to serve Prometheus metrics on over HTTP (0 disables)")
       .default_value(static_cast<uint16_t>(0))
@@ -109,6 +115,7 @@ int main(int argc, char **argv) {
   const std::string metrics_bind = args.get<std::string>("--metrics_bind");
   const bool metrics_detail = args.get<bool>("--metrics_detail");
   const std::string key_secret_file = args.get<std::string>("--key_secret_file");
+  const std::string srt_listen = args.get<std::string>("--srt_listen");
   srtla::limits.max_pending_groups = args.get<int>("--max_pending_groups");
   srtla::limits.max_groups_per_ip = args.get<int>("--max_groups_per_ip");
   srtla::limits.pending_lifetime = args.get<int>("--pending_lifetime");
@@ -137,10 +144,10 @@ int main(int argc, char **argv) {
   }
 
   struct sockaddr_storage srt_addr {};
-  int resolve_result = srtla::utils::NetworkUtils::resolve_srt_address(
-      srt_hostname.c_str(), srt_port.c_str(), &srt_addr, RECV_BUF_SIZE,
-      SEND_BUF_SIZE);
-  if (resolve_result < 0) {
+  if (srt_listen.empty() &&
+      srtla::utils::NetworkUtils::resolve_srt_address(
+          srt_hostname.c_str(), srt_port.c_str(), &srt_addr, RECV_BUF_SIZE,
+          SEND_BUF_SIZE) < 0) {
     return EXIT_FAILURE;
   }
 
@@ -191,11 +198,23 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  doink::Bridge bridge;
+  doink::Bridge *in_process = nullptr;
+  if (!srt_listen.empty()) {
+    signal(SIGPIPE, SIG_IGN);
+    if (!bridge.start(epoll_fd, &bridge) ||
+        doink_srt_start(srt_listen.c_str(), bridge.udp_fd()) != 0) {
+      spdlog::critical("Failed to start the in-process SRT server");
+      return EXIT_FAILURE;
+    }
+    in_process = &bridge;
+  }
+
   srtla::connection::ConnectionRegistry registry;
   srtla::quality::MetricsCollector metrics_collector;
   srtla::utils::AuthRateLimiter rate_limiter;
   srtla::protocol::SRTHandler srt_handler(srtla_sock, srt_addr, epoll_fd,
-                                          registry, rate_limiter);
+                                          registry, rate_limiter, in_process);
   srtla::protocol::SRTLAHandler srtla_handler(srtla_sock, registry, srt_handler,
                                               metrics_collector, rate_limiter);
   srtla::quality::QualityEvaluator quality_evaluator;
@@ -234,6 +253,8 @@ int main(int argc, char **argv) {
         srtla_handler.process_packets(ts);
       } else if (events[i].data.ptr == &metrics_exporter) {
         metrics_exporter.handle_event();
+      } else if (events[i].data.ptr == &bridge) {
+        srt_handler.handle_bridge();
       } else {
         auto raw_group = static_cast<srtla::connection::ConnectionGroup *>(
             events[i].data.ptr);

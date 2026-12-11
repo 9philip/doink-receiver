@@ -264,9 +264,10 @@ ConnectionGroupPtr SRTLAHandler::admit_group(const struct sockaddr_storage *addr
         pad_sendto(srtla_socket_, &header, sizeof(header), 0,
                    reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
         metrics::inc(why);
-        spdlog::warn("[{}:{}] Group registration failed: {}",
-                     print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
-                     port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))), what);
+        spdlog::log(why == metrics::CONN_REG_NO_GROUP ? spdlog::level::info : spdlog::level::warn,
+                    "[{}:{}] Group registration failed: {}",
+                    print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
+                    port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))), what);
         return nullptr;
     };
 

@@ -3,6 +3,7 @@
 #include <sys/epoll.h>
 
 #include "../connection/connection_registry.h"
+#include "../doink/bridge.h"
 #include "../metrics/prometheus.h"
 #include "../utils/auth_rate_limiter.h"
 #include "../utils/network_utils.h"
@@ -15,14 +16,17 @@ public:
                const struct sockaddr_storage &srt_addr,
                int epoll_fd,
                connection::ConnectionRegistry &registry,
-               utils::AuthRateLimiter &rate_limiter);
+               utils::AuthRateLimiter &rate_limiter,
+               doink::Bridge *bridge = nullptr);
 
     void handle_srt_data(connection::ConnectionGroupPtr group);
+    void handle_bridge();
     // Returns false only when the group was torn down. A packet dropped
     // because the SRT socket's send buffer was full returns true.
     bool forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length);
 
 private:
+    void handle_srt_packet(connection::ConnectionGroupPtr group, char *buf, int n);
     bool ensure_group_socket(connection::ConnectionGroupPtr group);
     // reason labels the srtla_groups_removed_total counter for this teardown.
     void remove_group(connection::ConnectionGroupPtr group,
@@ -33,6 +37,8 @@ private:
     int epoll_fd_;
     connection::ConnectionRegistry &registry_;
     utils::AuthRateLimiter &rate_limiter_;
+    doink::Bridge *bridge_;
+    uint32_t next_downstream_ = 0;
 };
 
 } // namespace srtla::protocol

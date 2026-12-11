@@ -41,6 +41,8 @@ public:
 
     ConnectionGroupPtr find_group_by_id(const char *id);
     ConnectionGroupPtr find_group_by_ptr(const ConnectionGroup *group);
+    ConnectionGroupPtr find_group_by_downstream(uint32_t id);
+    void set_downstream(const ConnectionGroupPtr &group, uint32_t id);
     std::size_t groups_from_ip(const struct sockaddr_storage &addr) const;
     std::size_t pending_count() const;
     void find_by_address(const struct sockaddr_storage *addr,
@@ -60,6 +62,7 @@ private:
     std::unordered_map<AddrKey, std::pair<ConnectionGroupPtr, ConnectionPtr>, AddrKeyHash> by_addr_;
     std::unordered_map<std::string_view, ConnectionGroupPtr> by_id_;
     std::unordered_map<const ConnectionGroup *, ConnectionGroupPtr> by_ptr_;
+    std::unordered_map<uint32_t, ConnectionGroupPtr> by_down_;
     std::unordered_map<AddrKey, std::size_t, AddrKeyHash> per_ip_;
 };
 

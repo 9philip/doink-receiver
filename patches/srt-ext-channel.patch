@@ -1,0 +1,146 @@
+diff --git a/srtcore/channel.cpp b/srtcore/channel.cpp
+index 9967d7d..c1e2dd7 100644
+--- a/srtcore/channel.cpp
++++ b/srtcore/channel.cpp
+@@ -53,6 +53,7 @@ modified by
+ #include "platform_sys.h"
+ #include <iostream>
+ #include <iomanip> // Logging
++#include <map>
+ #include <srt_compat.h>
+ #include <csignal>
+ 
+@@ -136,8 +137,22 @@ static int set_cloexec(int fd, int set)
+ #endif // if ENABLE_CLOEXEC
+ } // namespace srt
+ 
++namespace
++{
++srt::sync::Mutex s_ExtLock;
++std::map<UDPSOCKET, srt::CChannel::Ext> s_Ext;
++}
++
++int srt::CChannel::registerExt(UDPSOCKET udpsock, const Ext& ext)
++{
++    srt::sync::ScopedLock lk(s_ExtLock);
++    s_Ext[udpsock] = ext;
++    return 0;
++}
++
+ srt::CChannel::CChannel()
+     : m_iSocket(INVALID_SOCKET)
++    , m_Ext()
+ #ifdef SRT_ENABLE_PKTINFO
+     , m_bBindMasked(true)
+ #endif
+@@ -286,6 +301,15 @@ void srt::CChannel::attach(UDPSOCKET udpsock, const sockaddr_any& udpsocks_addr)
+     // result is placed into udpsocks_addr.
+     m_iSocket  = udpsock;
+     m_BindAddr = udpsocks_addr;
++    {
++        srt::sync::ScopedLock lk(s_ExtLock);
++        std::map<UDPSOCKET, Ext>::iterator it = s_Ext.find(udpsock);
++        if (it != s_Ext.end())
++        {
++            m_Ext = it->second;
++            s_Ext.erase(it);
++        }
++    }
+     setUDPSockOpt();
+ }
+ 
+@@ -738,6 +762,13 @@ int srt::CChannel::sendto(const sockaddr_any& addr, CPacket& packet, const socka
+     packet.toNetworkByteOrder();
+ 
+ #ifndef _WIN32
++    if (m_Ext.send)
++    {
++        const int res = m_Ext.send(m_Ext.opaq, addr.get(), (const iovec*)packet.m_PacketVector, 2);
++        packet.toHostByteOrder();
++        return res;
++    }
++
+     msghdr mh;
+     mh.msg_name       = (sockaddr*)&addr;
+     mh.msg_namelen    = addr.size();
+@@ -843,6 +874,26 @@ srt::EReadStatus srt::CChannel::recvfrom(sockaddr_any& w_addr, CPacket& w_packet
+     int         msg_flags = 0;
+     int         recv_size = -1;
+ 
++#ifndef _WIN32
++    if (m_Ext.recv)
++    {
++        recv_size = m_Ext.recv(m_Ext.opaq, w_addr.get(), (iovec*)w_packet.m_PacketVector, 2, 10);
++        if (recv_size < 0)
++        {
++            w_packet.setLength(-1);
++            return RST_ERROR;
++        }
++        if (size_t(recv_size) < CPacket::HDR_SIZE)
++        {
++            w_packet.setLength(-1);
++            return RST_AGAIN;
++        }
++        w_packet.setLength(recv_size - CPacket::HDR_SIZE);
++        w_packet.toHostByteOrder();
++        return RST_OK;
++    }
++#endif
++
+ #if defined(UNIX) || defined(_WIN32)
+     fd_set  set;
+     timeval tv;
+diff --git a/srtcore/channel.h b/srtcore/channel.h
+index e123100..4f0a261 100644
+--- a/srtcore/channel.h
++++ b/srtcore/channel.h
+@@ -167,8 +167,18 @@ public:
+ private:
+     void setUDPSockOpt();
+ 
++public:
++    struct Ext
++    {
++        srt_ext_recv_fn* recv;
++        srt_ext_send_fn* send;
++        void*            opaq;
++    };
++    static int registerExt(UDPSOCKET udpsock, const Ext& ext);
++
+ private:
+     UDPSOCKET m_iSocket; // socket descriptor
++    Ext       m_Ext;
+ 
+     // Mutable because when querying original settings
+     // this comprises the cache for extracted values,
+diff --git a/srtcore/srt.h b/srtcore/srt.h
+index 614a85a..18fc42d 100644
+--- a/srtcore/srt.h
++++ b/srtcore/srt.h
+@@ -755,6 +755,10 @@ SRT_API       SRTSOCKET srt_create_socket(void);
+ 
+ SRT_API       int srt_bind         (SRTSOCKET u, const struct sockaddr* name, int namelen);
+ SRT_API       int srt_bind_acquire (SRTSOCKET u, UDPSOCKET sys_udp_sock);
++struct iovec;
++typedef int srt_ext_recv_fn(void* opaq, struct sockaddr* addr, struct iovec* iov, int iovcnt, int timeout_ms);
++typedef int srt_ext_send_fn(void* opaq, const struct sockaddr* addr, const struct iovec* iov, int iovcnt);
++SRT_API       int srt_ext_channel  (UDPSOCKET sys_udp_sock, srt_ext_recv_fn* recv, srt_ext_send_fn* send, void* opaq);
+ // Old name of srt_bind_acquire(), please don't use
+ // Planned deprecation removal: rel1.6.0
+ SRT_ATR_DEPRECATED_PX static inline int srt_bind_peerof(SRTSOCKET u, UDPSOCKET sys_udp_sock) SRT_ATR_DEPRECATED;
+diff --git a/srtcore/srt_c_api.cpp b/srtcore/srt_c_api.cpp
+index 031030c..aa87b6e 100644
+--- a/srtcore/srt_c_api.cpp
++++ b/srtcore/srt_c_api.cpp
+@@ -111,6 +111,11 @@ void srt_delete_config(SRT_SOCKOPT_CONFIG* in)
+ // Binding and connection management
+ int srt_bind(SRTSOCKET u, const struct sockaddr * name, int namelen) { return CUDT::bind(u, name, namelen); }
+ int srt_bind_acquire(SRTSOCKET u, UDPSOCKET udpsock) { return CUDT::bind(u, udpsock); }
++int srt_ext_channel(UDPSOCKET udpsock, srt_ext_recv_fn* recv, srt_ext_send_fn* send, void* opaq)
++{
++    srt::CChannel::Ext ext = { recv, send, opaq };
++    return srt::CChannel::registerExt(udpsock, ext);
++}
+ int srt_listen(SRTSOCKET u, int backlog) { return CUDT::listen(u, backlog); }
+ SRTSOCKET srt_accept(SRTSOCKET u, struct sockaddr * addr, int * addrlen) { return CUDT::accept(u, addr, addrlen); }
+ SRTSOCKET srt_accept_bond(const SRTSOCKET lsns[], int lsize, int64_t msTimeOut) { return CUDT::accept_bond(lsns, lsize, msTimeOut); }

@@ -49,6 +49,8 @@ public:
     const struct sockaddr_storage &origin() const { return origin_; }
 
     int srt_socket() const { return srt_sock_; }
+    uint32_t downstream_id() const { return downstream_id_; }
+    void set_downstream_id(uint32_t id) { downstream_id_ = id; }
     void set_srt_socket(int sock);
 
     const struct sockaddr_storage &last_address() const { return last_addr_; }
@@ -83,6 +85,7 @@ private:
     bool key_ok_ = false;
     struct sockaddr_storage origin_ {};
     int srt_sock_ = -1;
+    uint32_t downstream_id_ = 0;
     struct sockaddr_storage last_addr_ {};
 
     uint64_t total_target_bandwidth_ = 0;

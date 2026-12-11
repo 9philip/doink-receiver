@@ -84,6 +84,9 @@ void ConnectionRegistry::unindex(const ConnectionGroupPtr &group) {
     }
     by_id_.erase(std::string_view(group->id().data(), SRTLA_ID_LEN));
     by_ptr_.erase(group.get());
+    if (group->downstream_id()) {
+        by_down_.erase(group->downstream_id());
+    }
     auto ip = per_ip_.find(ip_key(group->origin()));
     if (ip != per_ip_.end() && --ip->second == 0) {
         per_ip_.erase(ip);
@@ -108,6 +111,18 @@ void ConnectionRegistry::add_connection(const ConnectionGroupPtr &group, const C
 ConnectionGroupPtr ConnectionRegistry::find_group_by_ptr(const ConnectionGroup *group) {
     auto it = by_ptr_.find(group);
     return it == by_ptr_.end() ? nullptr : it->second;
+}
+
+ConnectionGroupPtr ConnectionRegistry::find_group_by_downstream(uint32_t id) {
+    auto it = by_down_.find(id);
+    return it == by_down_.end() ? nullptr : it->second;
+}
+
+void ConnectionRegistry::set_downstream(const ConnectionGroupPtr &group, uint32_t id) {
+    group->set_downstream_id(id);
+    if (by_ptr_.count(group.get())) {
+        by_down_[id] = group;
+    }
 }
 
 std::size_t ConnectionRegistry::groups_from_ip(const struct sockaddr_storage &addr) const {

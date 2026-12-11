@@ -17,6 +17,7 @@
 #include <poll.h>
 
 #include "doink/key.h"
+#include "doink/srt_server.h"
 
 #define MAX_SESS 64
 #define KEY_MAX DOINK_KEY_MAX
@@ -257,54 +258,107 @@ static void on_accept(SRTSOCKET ns, const struct sockaddr_in *peer) {
   pthread_mutex_unlock(&lock);
 }
 
-static void on_signal(int sig) { (void)sig; stopping = 1; }
+static const char *listen_addr = ":8890";
+static int ext_fd = -1;
+static SRTSOCKET listeners[2];
+static int nlisteners = 0;
+static int eid = -1;
+static pthread_t runner;
 
-int main(int argc, char **argv) {
-  const char *listen_addr = getenv("LISTEN") ? getenv("LISTEN") : ":8890";
+static SRTSOCKET make_listener(const struct sockaddr_in *sa, int udp) {
+  SRTSOCKET ls = srt_create_socket();
+  if (ls == SRT_INVALID_SOCK) { logf_("socket: %s", srt_getlasterror_str()); return ls; }
+  int yes = 1; srt_setsockflag(ls, SRTO_REUSEADDR, &yes, sizeof yes);
+  int rcvbuf = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_RCVBUF, &rcvbuf, sizeof rcvbuf);
+  if (udp < 0) { int urcv = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_UDP_RCVBUF, &urcv, sizeof urcv); }
+  if (getenv("TSBPD")) { int t = atoi(getenv("TSBPD")); srt_setsockflag(ls, SRTO_TSBPDMODE, &t, sizeof t); }
+  int r = udp >= 0 ? srt_bind_acquire(ls, udp) : srt_bind(ls, (const struct sockaddr *)sa, sizeof *sa);
+  if (r == SRT_ERROR) { logf_("bind: %s", srt_getlasterror_str()); srt_close(ls); return SRT_INVALID_SOCK; }
+  srt_listen_callback(ls, listen_cb, NULL);
+  if (srt_listen(ls, 16) == SRT_ERROR) { logf_("listen: %s", srt_getlasterror_str()); srt_close(ls); return SRT_INVALID_SOCK; }
+  int nb = 0; srt_setsockflag(ls, SRTO_RCVSYN, &nb, sizeof nb);
+  return ls;
+}
+
+static int setup(void) {
   if (getenv("GATEWAY") && *getenv("GATEWAY")) gateway_path = getenv("GATEWAY");
   if (getenv("BATCH")) batch_max = atoi(getenv("BATCH"));
   if (batch_max > 65536) batch_max = 65536;
   if (getenv("STATS_EVERY")) stats_every = atoi(getenv("STATS_EVERY"));
   if (getenv("FORWARD_LATENCY_MS")) fwd_latency = atoi(getenv("FORWARD_LATENCY_MS"));
-  if (getenv("KEY_SECRET_FILE") && *getenv("KEY_SECRET_FILE") && doink_key_load(getenv("KEY_SECRET_FILE")) != 0) { logf_("cannot read KEY_SECRET_FILE"); return 1; }
-  for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], "--listen")) listen_addr = argv[++i];
-  const char *colon = strrchr(listen_addr, ':');
-  int port = colon ? atoi(colon + 1) : atoi(listen_addr);
-  char host[64] = "0.0.0.0";
-  if (colon && colon != listen_addr) { size_t hl = (size_t)(colon - listen_addr); if (hl >= sizeof host) hl = sizeof host - 1; memcpy(host, listen_addr, hl); host[hl] = 0; }
-  signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
+  if (getenv("KEY_SECRET_FILE") && *getenv("KEY_SECRET_FILE") && doink_key_load(getenv("KEY_SECRET_FILE")) != 0) { logf_("cannot read KEY_SECRET_FILE"); return -1; }
   for (int i = 0; i < MAX_SESS; i++) { sessions[i].sock = SRT_INVALID_SOCK; sessions[i].gfd = -1; sessions[i].fwd = SRT_INVALID_SOCK; }
   srt_startup();
   srt_setloglevel(LOG_ERR);
-  SRTSOCKET ls = srt_create_socket();
-  if (ls == SRT_INVALID_SOCK) { logf_("socket: %s", srt_getlasterror_str()); return 1; }
-  int yes = 1; srt_setsockflag(ls, SRTO_REUSEADDR, &yes, sizeof yes);
-  int rcvbuf = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_RCVBUF, &rcvbuf, sizeof rcvbuf);
-  int urcv = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_UDP_RCVBUF, &urcv, sizeof urcv);
-  if (getenv("TSBPD")) { int t = atoi(getenv("TSBPD")); srt_setsockflag(ls, SRTO_TSBPDMODE, &t, sizeof t); }
-  struct sockaddr_in sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port);
-  inet_pton(AF_INET, host, &sa.sin_addr);
-  if (srt_bind(ls, (struct sockaddr *)&sa, sizeof sa) == SRT_ERROR) { logf_("bind %s: %s", listen_addr, srt_getlasterror_str()); return 1; }
-  srt_listen_callback(ls, listen_cb, NULL);
-  if (srt_listen(ls, 16) == SRT_ERROR) { logf_("listen: %s", srt_getlasterror_str()); return 1; }
-  logf_("listening on %s:%d, gateway %s", host, port, gateway_path);
+  eid = srt_epoll_create();
+  int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+  if (listen_addr && *listen_addr) {
+    const char *colon = strrchr(listen_addr, ':');
+    int port = colon ? atoi(colon + 1) : atoi(listen_addr);
+    char host[64] = "0.0.0.0";
+    if (colon && colon != listen_addr) { size_t hl = (size_t)(colon - listen_addr); if (hl >= sizeof host) hl = sizeof host - 1; memcpy(host, listen_addr, hl); host[hl] = 0; }
+    struct sockaddr_in sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1) { logf_("bad listen address %s", listen_addr); return -1; }
+    SRTSOCKET ls = make_listener(&sa, -1);
+    if (ls == SRT_INVALID_SOCK) return -1;
+    listeners[nlisteners++] = ls;
+    srt_epoll_add_usock(eid, ls, &ev);
+    logf_("listening on %s:%d, gateway %s", host, port, gateway_path);
+  }
+  if (ext_fd >= 0) {
+    SRTSOCKET ls = make_listener(NULL, ext_fd);
+    if (ls == SRT_INVALID_SOCK) return -1;
+    listeners[nlisteners++] = ls;
+    srt_epoll_add_usock(eid, ls, &ev);
+    logf_("taking srtla groups in process, gateway %s", gateway_path);
+  }
   write_count();
-  int nb = 0; srt_setsockflag(ls, SRTO_RCVSYN, &nb, sizeof nb);
-  int eid = srt_epoll_create(); int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR; srt_epoll_add_usock(eid, ls, &ev);
+  return 0;
+}
+
+static void *serve(void *arg) {
+  (void)arg;
   while (!stopping) {
     SRTSOCKET rd[4]; int rn = 4;
     if (srt_epoll_wait(eid, rd, &rn, NULL, NULL, 500, NULL, NULL, NULL, NULL) <= 0) continue;
-    struct sockaddr_in peer; int plen = sizeof peer;
-    SRTSOCKET ns = srt_accept(ls, (struct sockaddr *)&peer, &plen);
-    if (ns == SRT_INVALID_SOCK) { if (srt_getlasterror(NULL) == SRT_EASYNCRCV) continue; logf_("accept: %s", srt_getlasterror_str()); usleep(200000); continue; }
-    int yes2 = 1; srt_setsockflag(ns, SRTO_RCVSYN, &yes2, sizeof yes2);
-    on_accept(ns, &peer);
+    for (int i = 0; i < rn; i++) {
+      struct sockaddr_in peer; int plen = sizeof peer;
+      SRTSOCKET ns = srt_accept(rd[i], (struct sockaddr *)&peer, &plen);
+      if (ns == SRT_INVALID_SOCK) { if (srt_getlasterror(NULL) == SRT_EASYNCRCV) continue; logf_("accept: %s", srt_getlasterror_str()); usleep(200000); continue; }
+      int yes = 1; srt_setsockflag(ns, SRTO_RCVSYN, &yes, sizeof yes);
+      on_accept(ns, &peer);
+    }
   }
   srt_epoll_release(eid);
   pthread_mutex_lock(&lock);
   for (int i = 0; i < MAX_SESS; i++) if (sessions[i].used) { end_session(&sessions[i], "shutdown"); sessions[i].used = 0; }
   pthread_mutex_unlock(&lock);
-  srt_close(ls);
+  for (int i = 0; i < nlisteners; i++) srt_close(listeners[i]);
   unlink("/run/doink-srt/sessions");
+  return NULL;
+}
+
+int doink_srt_start(const char *listen, int udp) {
+  listen_addr = listen;
+  ext_fd = udp;
+  if (setup() != 0) return -1;
+  return pthread_create(&runner, NULL, serve, NULL) == 0 ? 0 : -1;
+}
+
+void doink_srt_stop(void) {
+  stopping = 1;
+  pthread_join(runner, NULL);
+}
+
+#ifdef DOINK_SRT_MAIN
+static void on_signal(int sig) { (void)sig; stopping = 1; }
+
+int main(int argc, char **argv) {
+  if (getenv("LISTEN")) listen_addr = getenv("LISTEN");
+  for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], "--listen")) listen_addr = argv[++i];
+  signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
+  if (setup() != 0) return 1;
+  serve(NULL);
   return 0;
 }
+#endif

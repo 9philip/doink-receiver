@@ -4,7 +4,34 @@ project(srtla_rec VERSION 1.0.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/Modules")
 
 include(FetchContent)
+include(ExternalProject)
 find_package(OpenSSL REQUIRED)
+find_package(Threads REQUIRED)
+
+ExternalProject_Add(srt_ext
+    GIT_REPOSITORY https://github.com/Haivision/srt.git
+    GIT_TAG v1.5.4
+    GIT_SHALLOW TRUE
+    UPDATE_COMMAND ""
+    PATCH_COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/srt-ext-channel.patch
+    CMAKE_ARGS
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
+        -DCMAKE_INSTALL_LIBDIR=lib
+        -DENABLE_SHARED=OFF
+        -DENABLE_STATIC=ON
+        -DENABLE_APPS=OFF
+        -DUSE_ENCLIB=openssl-evp
+    BUILD_BYPRODUCTS <INSTALL_DIR>/lib/libsrt.a)
+ExternalProject_Get_Property(srt_ext INSTALL_DIR)
+file(MAKE_DIRECTORY ${INSTALL_DIR}/include)
+add_library(srt_static STATIC IMPORTED)
+set_target_properties(srt_static PROPERTIES
+    IMPORTED_LOCATION ${INSTALL_DIR}/lib/libsrt.a
+    INTERFACE_INCLUDE_DIRECTORIES ${INSTALL_DIR}/include
+    INTERFACE_LINK_LIBRARIES "OpenSSL::Crypto;Threads::Threads")
+add_dependencies(srt_static srt_ext)
 
 # Fetch and build spdlog statically
 FetchContent_Declare(
@@ -35,13 +62,15 @@ add_library(rec_obj OBJECT
     src/utils/network_utils.cpp
     src/utils/nak_dedup.cpp
     src/utils/auth_rate_limiter.cpp
+    src/doink/bridge.cpp
     src/doink/cookie.cpp
-    src/doink/key.c)
+    src/doink/key.c
+    src/doink-srt.c)
 
 target_include_directories(rec_obj PUBLIC
     "deps/argparse/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(rec_obj PUBLIC spdlog::spdlog OpenSSL::Crypto)
+target_link_libraries(rec_obj PUBLIC spdlog::spdlog srt_static OpenSSL::Crypto Threads::Threads)
 target_compile_features(rec_obj PUBLIC cxx_std_17)
 target_compile_definitions(rec_obj PUBLIC VERSION="${CMAKE_PROJECT_VERSION}")
 
@@ -78,12 +107,11 @@ target_compile_features(srtla_send PRIVATE cxx_std_17)
 #target_compile_options(srtla_send PRIVATE -Wall -Wextra)
 target_compile_definitions(srtla_send PUBLIC VERSION="${CMAKE_PROJECT_VERSION}")
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SRT REQUIRED IMPORTED_TARGET srt)
-find_package(Threads REQUIRED)
 add_executable(doink-srt src/doink-srt.c src/doink/key.c)
 target_include_directories(doink-srt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(doink-srt PRIVATE PkgConfig::SRT Threads::Threads OpenSSL::Crypto)
+target_link_libraries(doink-srt PRIVATE srt_static)
+set_target_properties(doink-srt PROPERTIES LINKER_LANGUAGE CXX)
+target_compile_definitions(doink-srt PRIVATE DOINK_SRT_MAIN)
 
 add_executable(test_doink src/doink/test_doink.cpp)
 target_link_libraries(test_doink PRIVATE rec_obj common_obj spdlog::spdlog)

@@ -62,6 +62,11 @@ srtla_rec runs as a proxy between SRTla clients and an SRT server:
 - `--metrics_port PORT`: Serve Prometheus metrics over HTTP on this port (default: 0, disabled)
 - `--metrics_bind ADDR`: Numeric address the metrics endpoint binds to (default: 127.0.0.1)
 - `--metrics_detail`: Also export per-connection metrics (default: disabled)
+- `--srt_listen HOST:PORT`: Run the SRT server (`doink-srt`) in this process: direct SRT on HOST:PORT, SRTLA groups handed to it without a socket hop. `--srt_hostname` and `--srt_port` are then unused
+- `--key_secret_file PATH`: Hex secret that signs publish keys; unsigned keys are refused in the handshake when set
+- `--max_pending_groups N`: Groups waiting for the SRT server to accept them (default: 1000)
+- `--max_groups_per_ip N`: Groups one source address (IPv6 /64) may hold, 0 for no limit (default: 0)
+- `--pending_lifetime SECONDS`: How long a group may wait for the SRT server to accept it (default: 10)
 
 ### Example
 
