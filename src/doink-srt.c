@@ -172,6 +172,16 @@ static SRTSOCKET forward_connect(const target_t *r) {
 
 typedef struct { sess_t *s; int gen; SRTSOCKET sock; } thread_arg;
 
+// Loss: a gap in the SRT sequence (a packet given up on) or a payload dropped here puts one marker TS packet in front of
+// the next payload to the gateway: PID 0x1FFF, payload "DKLOSS" + u32 BE, the most TS packets that can be missing. Only
+// while every payload has been whole TS packets; never on the forward to a channel's own box.
+static void loss_marker(char *p, long packets) {
+  memset(p, 0xff, 188);
+  p[0] = 0x47; p[1] = 0x1f; p[2] = (char)0xff; p[3] = 0x10;
+  memcpy(p + 4, "DKLOSS", 6);
+  unsigned long n = packets > 0xffffffffL ? 0xffffffffUL : (unsigned long)packets;
+  p[10] = (char)(n >> 24); p[11] = (char)(n >> 16); p[12] = (char)(n >> 8); p[13] = (char)n;
+}
 static void *session_thread(void *arg) {
   thread_arg a = *(thread_arg *)arg; free(arg);
   sess_t *s = a.s; int gen = a.gen; SRTSOCKET sock = a.sock;
@@ -179,7 +189,8 @@ static void *session_thread(void *arg) {
   static __thread char batch[65536];
   int batched = 0;
   struct timespec firstAt = {0};
-  long dropped = 0, bytes = 0;
+  long dropped = 0, bytes = 0, gaps = 0, gapPackets = 0, pendingLoss = 0;
+  int32_t lastSeq = -1; int whole = 1, maxPackets = 0;
   int tmo = getenv("RCVTIMEO_MS") ? atoi(getenv("RCVTIMEO_MS")) : 250;
   srt_setsockflag(sock, SRTO_RCVTIMEO, &tmo, sizeof tmo);
   time_t checked = time(NULL), lastData = time(NULL);
@@ -215,7 +226,7 @@ static void *session_thread(void *arg) {
       checked = now;
       if (stats_every && now % stats_every == 0) {
         SRT_TRACEBSTATS st;
-        if (srt_bstats(sock, &st, 0) == 0) logf_("%s: stats recv %lld lost %d dropped %d belated %d", s->tag, (long long)st.pktRecvTotal, st.pktRcvLossTotal, st.pktRcvDropTotal, st.pktRcvBelated);
+        if (srt_bstats(sock, &st, 0) == 0) logf_("%s: stats recv %lld lost %d dropped %d belated %d latency %d gaps %ld gap-packets %ld own-drops %ld whole %d", s->tag, (long long)st.pktRecvTotal, st.pktRcvLossTotal, st.pktRcvDropTotal, st.pktRcvBelated, st.msRcvTsbPdDelay, gaps, gapPackets, dropped, whole);
       }
       int gone = 0; const char *why = NULL;
       if (gfd >= 0) {
@@ -235,7 +246,8 @@ static void *session_thread(void *arg) {
         break;
       }
     }
-    int n = srt_recvmsg(sock, buf, sizeof buf);
+    SRT_MSGCTRL mc = srt_msgctrl_default;
+    int n = srt_recvmsg2(sock, buf, sizeof buf, &mc);
     if (batched) {
       struct timespec now2; clock_gettime(CLOCK_MONOTONIC, &now2);
       long waited = (now2.tv_sec - firstAt.tv_sec) * 1000 + (now2.tv_nsec - firstAt.tv_nsec) / 1000000;
@@ -268,9 +280,16 @@ static void *session_thread(void *arg) {
     }
     if (n <= 0) continue;
     bytes += n; lastData = time(NULL);
+    if (n % 188) whole = 0; else if (n / 188 > maxPackets) maxPackets = n / 188;
+    if (lastSeq >= 0) {
+      int32_t gap = (mc.pktseq - lastSeq - 1) & 0x7fffffff;
+      if (gap && gap < 0x40000000) { gaps++; gapPackets += gap; pendingLoss += (long)gap * maxPackets; }
+    }
+    lastSeq = mc.pktseq;
     if (fwd != SRT_INVALID_SOCK) { if (srt_sendmsg(fwd, buf, n, -1, 0) == SRT_ERROR) dropped++; }
     else {
-      if (batched + n > (int)sizeof batch) { dropped++; continue; }
+      if (pendingLoss && whole && batched + 188 + n <= (int)sizeof batch) { loss_marker(batch + batched, pendingLoss); batched += 188; pendingLoss = 0; }
+      if (batched + n > (int)sizeof batch) { dropped++; pendingLoss += n / 188; continue; }
       if (!batched) clock_gettime(CLOCK_MONOTONIC, &firstAt);
       memcpy(batch + batched, buf, n); batched += n;
     }
@@ -328,6 +347,8 @@ static SRTSOCKET make_listener(const struct sockaddr_in *sa, int udp) {
   int rcvbuf = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_RCVBUF, &rcvbuf, sizeof rcvbuf);
   if (udp < 0) { int urcv = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_UDP_RCVBUF, &urcv, sizeof urcv); }
   if (getenv("TSBPD")) { int t = atoi(getenv("TSBPD")); srt_setsockflag(ls, SRTO_TSBPDMODE, &t, sizeof t); }
+  // A floor under the sender's latency: SRT uses the larger of the two sides, so a sender asking for more keeps its own.
+  if (getenv("LATENCY_FLOOR_MS")) { int l = atoi(getenv("LATENCY_FLOOR_MS")); srt_setsockflag(ls, SRTO_RCVLATENCY, &l, sizeof l); }
   int r = udp >= 0 ? srt_bind_acquire(ls, udp) : srt_bind(ls, (const struct sockaddr *)sa, sizeof *sa);
   if (r == SRT_ERROR) { logf_("bind: %s", srt_getlasterror_str()); srt_close(ls); return SRT_INVALID_SOCK; }
   srt_listen_callback(ls, listen_cb, NULL);
