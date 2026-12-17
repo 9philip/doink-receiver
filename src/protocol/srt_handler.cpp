@@ -112,7 +112,9 @@ void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
                      static_cast<void *>(group.get()));
     }
 
-    if (is_srt_ack(buf, n) || is_srt_nak(buf, n)) {
+    bool every_link = is_srt_ack(buf, n) || is_srt_nak(buf, n) ||
+                      (group->doink_sender() && is_srt_handshake(buf, n));
+    if (every_link) {
         const auto &connections = group->connections();
         size_t num_conns = connections.size();
 
