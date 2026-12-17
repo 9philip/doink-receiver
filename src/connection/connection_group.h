@@ -33,12 +33,6 @@ public:
 
     time_t created_at() const { return created_at_; }
 
-    // True once the SRT server has ACKed media for this group, i.e. the session
-    // was accepted and is running. The SRT server (srt-live-server) accepts the
-    // handshake before checking stream auth and, on failure, simply closes the
-    // socket (SHUTDOWN) instead of sending a handshake rejection. A SHUTDOWN
-    // before the group is established therefore indicates a rejected/failed
-    // connection rather than a legitimate end-of-stream.
     bool is_established() const { return established_; }
     void mark_established() { established_ = true; }
     void demote(time_t ts) { established_ = false; key_ok_ = false; created_at_ = ts; }
@@ -64,10 +58,9 @@ public:
 
     time_t last_load_balance_eval() const { return last_load_balance_eval_; }
     void set_last_load_balance_eval(time_t ts) { last_load_balance_eval_ = ts; }
- 
+
     bool load_balancing_enabled() const { return load_balancing_enabled_; }
     void set_load_balancing_enabled(bool enabled) { load_balancing_enabled_ = enabled; }
-
 
     std::unordered_map<uint64_t, NakHashEntry> &nak_cache() { return nak_seen_hash_; }
 
@@ -93,11 +86,10 @@ private:
     time_t last_load_balance_eval_ = 0;
     bool load_balancing_enabled_ = true;
 
-
     std::unordered_map<uint64_t, NakHashEntry> nak_seen_hash_;
     int epoll_fd_ = -1;
 };
 
 using ConnectionGroupPtr = std::shared_ptr<ConnectionGroup>;
 
-} // namespace srtla::connection
+}

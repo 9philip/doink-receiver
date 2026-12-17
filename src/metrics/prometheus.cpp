@@ -32,9 +32,6 @@ struct Def {
     const char *help;
 };
 
-// Ordered by metric name so the HELP/TYPE header is emitted once per name.
-// Entries carry their enum id, so this table's order is independent of the
-// enum's.
 constexpr Def kDefs[] = {
     {AUTH_FAILURES, "srtla_auth_failures_total", "", "SRT authentication failures relayed back from the SRT server"},
     {BYTES_RECEIVED, "srtla_bytes_received_total", "", "Bytes received from SRTLA clients"},
@@ -128,7 +125,7 @@ void append_gauge(std::string &out, const char *name, const char *help, long lon
     out += '\n';
 }
 
-} // namespace
+}
 
 void inc(Counter c, uint64_t n) { g_values[c] += n; }
 
@@ -145,16 +142,12 @@ Exporter::~Exporter() {
 
 bool Exporter::start(const std::string &bind_addr, uint16_t port, int epoll_fd, bool detailed) {
     detailed_ = detailed;
-    // Wall clock, not get_seconds(): the exposition convention is a unix
-    // timestamp, and get_seconds() returns CLOCK_MONOTONIC_COARSE.
     start_time_ = ::time(nullptr);
 
     if (port == 0) {
         return false;
     }
 
-    // AI_NUMERICHOST: this is a bind address, not a host to look up, so a typo
-    // fails here rather than resolving to an interface nobody intended.
     struct addrinfo hints {};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -179,7 +172,6 @@ bool Exporter::start(const std::string &bind_addr, uint16_t port, int epoll_fd, 
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     if (res->ai_family == AF_INET6) {
         int off = 0;
-        // So :: covers v4 clients too, matching the SRTLA socket.
         setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof(off));
     }
 
@@ -206,8 +198,6 @@ void Exporter::handle_event() {
     bool rendered = false;
 
     while (true) {
-        // SOCK_NONBLOCK: an accepted socket does not inherit it from the
-        // listener, and nothing a scraper does may stall the media loop.
         int client = accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK);
         if (client < 0) {
             if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -223,10 +213,6 @@ void Exporter::handle_event() {
             rendered = true;
         }
 
-        // One read, and only so the request is out of the receive buffer
-        // before close(). Every path serves the same body, so the contents do
-        // not matter, and looping until EAGAIN would hand a client that keeps
-        // sending an unbounded share of this loop.
         char req[512];
         recv(client, req, sizeof(req), 0);
 
@@ -234,10 +220,6 @@ void Exporter::handle_event() {
                                "Content-Length: " + std::to_string(body.size()) +
                                "\r\nConnection: close\r\n\r\n" + body;
 
-        // One non-blocking pass. The exposition is a few tens of KB against a
-        // socket buffer measured in MB, so a scraper that reads its response
-        // gets all of it. A client that stops reading gets a truncated body
-        // and a closed socket instead of a share of the media loop.
         size_t sent = 0;
         while (sent < response.size()) {
             ssize_t ret = send(client, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
@@ -331,4 +313,4 @@ std::string Exporter::render(time_t now) const {
     return out;
 }
 
-} // namespace srtla::metrics
+}

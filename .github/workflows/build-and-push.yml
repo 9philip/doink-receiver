@@ -13,10 +13,6 @@ jobs:
       contents: read
       packages: write
 
-    # Defaults publish to GHCR under this repository's own name. To push
-    # elsewhere, set REGISTRY_URL (and optionally IMAGE_NAME) as a repository
-    # variable or secret, plus the REGISTRY_USERNAME / REGISTRY_PASSWORD
-    # secrets.
     env:
       REGISTRY: ${{ vars.REGISTRY_URL || secrets.REGISTRY_URL || 'ghcr.io' }}
       IMAGE_NAME: ${{ vars.IMAGE_NAME || github.repository }}
@@ -26,9 +22,6 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Resolve image reference and tags
-        # Docker refs must be lowercase; org and repo names need not be.
-        # workflow_dispatch runs on whatever ref you pick, and only main gets
-        # to move :latest.
         run: |
           image=$(echo "$REGISTRY/$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')
           tags="$image:$GITHUB_SHA"

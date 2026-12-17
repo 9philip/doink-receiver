@@ -52,4 +52,4 @@ private:
     int event_fd_ = -1;
 };
 
-} // namespace doink
+}

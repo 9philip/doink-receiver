@@ -37,4 +37,4 @@ uint32_t MetricsCollector::naks_in_period(const connection::ConnectionPtr &conn)
     return stats.packets_lost - stats.last_packets_lost;
 }
 
-} // namespace srtla::quality
+}

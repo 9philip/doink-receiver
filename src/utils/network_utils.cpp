@@ -73,18 +73,16 @@ int NetworkUtils::resolve_srt_address(const char *host,
 
 int found = -1;
     int tmp_sock = -1;
-    
+
     for (struct addrinfo *addr = srt_addrs; addr != nullptr && found == -1; addr = addr->ai_next) {
         spdlog::info("Trying to connect to SRT at {}:{}...", print_addr(addr->ai_addr), port);
-        
-        // Create socket with the appropriate family for this address
+
         tmp_sock = socket(addr->ai_family, SOCK_DGRAM, 0);
         if (tmp_sock < 0) {
             spdlog::error("Failed to create a UDP socket for family {}", addr->ai_family);
             continue;
         }
 
-        // Set socket options
         bool socket_opts_ok = true;
         if (setsockopt(tmp_sock, SOL_SOCKET, SO_RCVBUF, &recv_buf_size, sizeof(recv_buf_size)) != 0) {
             spdlog::error("Failed to set a receive buffer size ({})", recv_buf_size);
@@ -94,25 +92,23 @@ int found = -1;
             spdlog::error("Failed to set a send buffer size ({})", send_buf_size);
             socket_opts_ok = false;
         }
-        
-        // Set receive timeout to prevent indefinite blocking
+
         if (socket_opts_ok) {
             struct timeval timeout;
-            timeout.tv_sec = 2;  // 2 seconds timeout
+            timeout.tv_sec = 2;
             timeout.tv_usec = 0;
             if (setsockopt(tmp_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
                 spdlog::error("Failed to set receive timeout");
                 socket_opts_ok = false;
             }
         }
-        
+
         if (!socket_opts_ok) {
             close(tmp_sock);
             tmp_sock = -1;
             continue;
         }
 
-        // Connect to the address
         ret = connect(tmp_sock, addr->ai_addr, addr->ai_addrlen);
         if (ret != 0) {
             spdlog::info("Connection failed");
@@ -121,7 +117,6 @@ int found = -1;
             continue;
         }
 
-        // Send handshake packet
         ret = send(tmp_sock, &hs_packet, sizeof(hs_packet), 0);
         if (ret != sizeof(hs_packet)) {
             spdlog::info("Failed to send handshake packet");
@@ -130,7 +125,6 @@ int found = -1;
             continue;
         }
 
-        // Receive response
         char buffer[MTU];
         ret = recv(tmp_sock, &buffer, MTU, 0);
         if (ret == sizeof(hs_packet)) {
@@ -192,4 +186,4 @@ void NetworkUtils::get_random_bytes(char *buffer, size_t size) {
     }
 }
 
-} // namespace srtla::utils
+}

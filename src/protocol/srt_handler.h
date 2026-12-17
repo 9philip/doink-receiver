@@ -21,14 +21,11 @@ public:
 
     void handle_srt_data(connection::ConnectionGroupPtr group);
     void handle_bridge();
-    // Returns false only when the group was torn down. A packet dropped
-    // because the SRT socket's send buffer was full returns true.
     bool forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length);
 
 private:
     void handle_srt_packet(connection::ConnectionGroupPtr group, char *buf, int n);
     bool ensure_group_socket(connection::ConnectionGroupPtr group);
-    // reason labels the srtla_groups_removed_total counter for this teardown.
     void remove_group(connection::ConnectionGroupPtr group,
                       metrics::Counter reason = metrics::GROUPS_REMOVED_SRT_ERROR);
 
@@ -41,4 +38,4 @@ private:
     uint32_t next_downstream_ = 0;
 };
 
-} // namespace srtla::protocol
+}

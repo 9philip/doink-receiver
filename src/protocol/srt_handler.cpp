@@ -31,13 +31,8 @@ namespace srtla::protocol {
 
 namespace {
 
-// A full send buffer comes in bursts (thousands of packets in a second after
-// an outage), so log the drops at most once a second with a count rather than
-// once per packet from the media loop.
 constexpr uint64_t kForwardDropLogIntervalMs = 1000;
 
-// Counts a dropped forward and logs at most once per kForwardDropLogIntervalMs,
-// reporting how many were dropped since the previous line.
 void log_forward_drop(const void *group, int err) {
     static uint64_t dropped_since_log = 0;
     static uint64_t last_log_ms = 0;
@@ -58,7 +53,7 @@ void log_forward_drop(const void *group, int err) {
     last_log_ms = now_ms;
 }
 
-} // namespace
+}
 
 SRTHandler::SRTHandler(int srtla_socket,
                        const struct sockaddr_storage &srt_addr,
@@ -103,25 +98,13 @@ void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
         return;
     }
 
-    // An SRT ACK from the server means media is flowing: the connection was
-    // accepted and stream auth passed. Mark the group established so a later
-    // SHUTDOWN is treated as a normal end-of-stream rather than a rejection.
     if (is_srt_ack(buf, n)) {
         group->mark_established();
     }
 
-    // Detect a failed/rejected connection and throttle the source IP. Two
-    // shapes: a libsrt-native handshake rejection (type >= failure base), or
-    // — as srt-live-server does — the server accepts the handshake then closes
-    // the socket (SHUTDOWN) before the session is established because stream
-    // auth failed. We still relay the packet below so the client sees it, then
-    // tear the group down (see end of function).
     bool failed_auth = is_srt_handshake_reject(buf, n) ||
                        (is_srt_shutdown(buf, n) && !group->is_established());
     if (failed_auth) {
-        // Stamp the failure on the clock register_group() and cleanup() read it
-        // back with, get_seconds() (CLOCK_MONOTONIC_COARSE). Wall-clock time here
-        // puts blocked_until decades ahead of them, so the block never expired.
         time_t now = 0;
         get_seconds(&now);
         rate_limiter_.record_failure(group->last_address(), now);
@@ -129,8 +112,6 @@ void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
                      static_cast<void *>(group.get()));
     }
 
-    // Broadcast ACKs and NAKs to all connections to ensure they reach the
-    // sender even if some connections are dead. Other packets go to last_address.
     if (is_srt_ack(buf, n) || is_srt_nak(buf, n)) {
         const auto &connections = group->connections();
         size_t num_conns = connections.size();
@@ -139,7 +120,6 @@ void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
             return;
         }
 
-        // Use sendmmsg to send to all connections in a single syscall
         struct mmsghdr msgs[MAX_CONNS_PER_GROUP];
         struct iovec iovecs[MAX_CONNS_PER_GROUP];
 
@@ -191,21 +171,12 @@ void SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
     }
 
     if (failed_auth) {
-        // The client has now been sent the rejection; reclaim the group's slot
-        // immediately rather than waiting for it to time out, so repeated
-        // failed-auth attempts cannot tie up the group table. Safe here: we
-        // hold a strong ref via the by-value `group` param (the object outlives
-        // this call), and the main loop stops using stale epoll pointers once
-        // the group count shrinks.
         spdlog::info("[Group: {}] Tearing down failed-auth group",
                      static_cast<void *>(group.get()));
         remove_group(group, metrics::GROUPS_REMOVED_AUTH);
     }
 }
 
-// Sends one client packet to the SRT server on the group's socket. A transient
-// failure drops the packet and keeps the group (forward_policy.h); any other
-// failure ends the group. Returns false only when the group was removed.
 bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length) {
     if (bridge_) {
         if (!group->downstream_id()) {
@@ -235,8 +206,6 @@ bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, con
 
     int err = errno;
     if (ret < 0 && is_transient_forward_error(err)) {
-        // Drop this one packet and keep the group: SRT recovers it by
-        // retransmission (see forward_policy.h).
         metrics::inc(metrics::FORWARD_DROPPED);
         log_forward_drop(static_cast<void *>(group.get()), err);
         return true;
@@ -325,4 +294,4 @@ void SRTHandler::remove_group(connection::ConnectionGroupPtr group, metrics::Cou
     registry_.remove_group(group);
 }
 
-} // namespace srtla::protocol
+}

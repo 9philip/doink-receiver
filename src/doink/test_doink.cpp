@@ -56,7 +56,7 @@ connection::ConnectionGroupPtr group(const struct sockaddr_storage &origin, char
     return std::make_shared<connection::ConnectionGroup>(id, origin, ts);
 }
 
-} // namespace
+}
 
 int main() {
     char key[DOINK_KEY_MAX];

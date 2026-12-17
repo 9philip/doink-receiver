@@ -1,7 +1,6 @@
 #pragma once
 #include <cstring>
 #include <sys/socket.h>
-/* Pad small sendto() to 32 bytes to avoid carrier NAT drops on 2-byte packets */
 static inline int pad_sendto(int sock, const void *buf, size_t len,
                              int flags, const struct sockaddr *addr, socklen_t alen) {
   unsigned char padded[32];

@@ -27,7 +27,7 @@ void mac(const char *client_half, const unsigned char *stamp, unsigned char *out
     HMAC(EVP_sha256(), salt, sizeof salt, msg, sizeof msg, out, &len);
 }
 
-} // namespace
+}
 
 void cookie_init() {
     RAND_bytes(salt, sizeof salt);
@@ -53,4 +53,4 @@ bool cookie_valid(const char *id, uint32_t now) {
     return CRYPTO_memcmp(want, stamp + 4, sizeof want) == 0;
 }
 
-} // namespace doink
+}

@@ -8,8 +8,6 @@
 
 namespace srtla::metrics {
 
-// Counters are plain integers, not atomics: the receiver is a single epoll loop
-// on one thread and the scrape is served from that same loop.
 enum Counter {
     PACKETS_RECEIVED,
     BYTES_RECEIVED,
@@ -58,16 +56,10 @@ public:
     Exporter(connection::ConnectionRegistry &registry, utils::AuthRateLimiter &rate_limiter);
     ~Exporter();
 
-    // Binds the scrape listener and hands it to the main epoll loop. Port 0
-    // disables the exporter entirely. bind_addr must be numeric.
     bool start(const std::string &bind_addr, uint16_t port, int epoll_fd, bool detailed);
 
-    // Serves every scrape pending on the listener. Called when the main loop
-    // sees an event tagged with this object.
     void handle_event();
 
-    // Prometheus text exposition of the counters above plus gauges read live
-    // from the registry.
     std::string render(time_t now) const;
 
 private:
@@ -78,4 +70,4 @@ private:
     time_t start_time_ = 0;
 };
 
-} // namespace srtla::metrics
+}

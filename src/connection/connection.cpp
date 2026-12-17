@@ -20,4 +20,4 @@ Connection::Connection(const struct sockaddr_storage &addr, time_t timestamp)
     stats_.nack_count = 0;
 }
 
-} // namespace srtla::connection
+}

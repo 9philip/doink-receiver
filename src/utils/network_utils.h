@@ -25,4 +25,4 @@ public:
     static void get_random_bytes(char *buffer, size_t size);
 };
 
-} // namespace srtla::utils
+}

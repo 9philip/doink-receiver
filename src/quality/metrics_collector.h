@@ -17,4 +17,4 @@ public:
     uint32_t naks_in_period(const connection::ConnectionPtr &conn) const;
 };
 
-} // namespace srtla::quality
+}

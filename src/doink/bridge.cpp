@@ -32,7 +32,7 @@ int send_cb(void *opaq, const struct sockaddr *addr, const struct iovec *iov, in
     return static_cast<Bridge *>(opaq)->from_srt(addr, iov, iovcnt);
 }
 
-} // namespace
+}
 
 bool Bridge::start(int epoll_fd, void *tag) {
     in_.reset(new Packet[kIn]);
@@ -139,4 +139,4 @@ std::vector<Bridge::Packet> &Bridge::take() {
     return taken_;
 }
 
-} // namespace doink
+}

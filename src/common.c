@@ -1,24 +1,3 @@
-/*
-    srtla_rec - SRT transport proxy with link aggregation
-    Copyright (C) 2020-2021 BELABOX project
-    Copyright (C) 2024 IRLToolkit Inc.
-    Copyright (C) 2024 OpenIRL
-    Copyright (C) 2025 IRLServer.com
-
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU Affero General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU Affero General Public License for more details.
-
-    You should have received a copy of the GNU Affero General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
-
 #include <arpa/inet.h>
 #include <endian.h>
 #include <netinet/in.h>
@@ -32,9 +11,6 @@
 #define ADDR_BUF_SZ 50
 char _global_addr_buf[ADDR_BUF_SZ];
 const char *print_addr(struct sockaddr *addr) {
-  // The SRTLA socket is dual-stack, so client addresses are sockaddr_in6 with
-  // v4-mapped addresses. Casting those to sockaddr_in reads sin6_flowinfo as
-  // the address, which printed every client as "::ffff".
   if (addr->sa_family == AF_INET6) {
     struct sockaddr_in6 *ain6 = (struct sockaddr_in6 *)addr;
     if (IN6_IS_ADDR_V4MAPPED(&ain6->sin6_addr)) {
@@ -161,17 +137,14 @@ int parse_keepalive_conn_info(const uint8_t *buf, int len,
   if (packet_type != SRTLA_TYPE_KEEPALIVE)
     return 0;
 
-  // Check magic number at bytes 10-11
   uint16_t magic = (buf[10] << 8) | buf[11];
   if (magic != SRTLA_KEEPALIVE_MAGIC)
     return 0;
 
-  // Check version at bytes 12-13
   uint16_t version = (buf[12] << 8) | buf[13];
   if (version != SRTLA_KEEPALIVE_EXT_VERSION)
     return 0;
 
-  // Parse connection info (all big-endian)
   info->conn_id = ((uint32_t)buf[14] << 24) | ((uint32_t)buf[15] << 16) |
                   ((uint32_t)buf[16] << 8) | buf[17];
   info->window =

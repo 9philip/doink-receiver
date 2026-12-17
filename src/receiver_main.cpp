@@ -52,7 +52,7 @@ void set_socket_buffers(int socket_fd) {
   }
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv) {
   argparse::ArgumentParser args("srtla_rec", VERSION);
@@ -162,7 +162,6 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-  // Dual-stack where the kernel has IPv6; IPv4 alone where it does not.
   bool dual_stack = true;
   int srtla_sock = socket(AF_INET6, SOCK_DGRAM, 0);
   if (srtla_sock < 0 && errno == EAFNOSUPPORT) {
@@ -258,14 +257,6 @@ int main(int argc, char **argv) {
 
     std::size_t group_cnt;
     for (int i = 0; i < eventcnt; i++) {
-      // Snapshot the current group count before processing. Both
-      // srtla_handler.process_packet() and srt_handler.handle_srt_data() may
-      // remove ConnectionGroup instances via registry operations (e.g.,
-      // registry.find_group_by_id() returning nullptr after removal). If the
-      // group count shrinks, events[i].data.ptr pointers from subsequent
-      // iterations may reference freed memory. We detect this by comparing
-      // registry.groups().size() with group_cnt and break early to avoid
-      // iterator/pointer invalidation.
       group_cnt = registry.groups().size();
       if (events[i].data.ptr == nullptr) {
         srtla_handler.process_packets(ts);

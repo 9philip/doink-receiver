@@ -1,22 +1,3 @@
-/*
-    srtla - SRT transport proxy with link aggregation, forked by IRLServer
-    Copyright (C) 2020-2021 BELABOX project
-    Copyright (C) 2025 IRLServer.com
-
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU Affero General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU Affero General Public License for more details.
-
-    You should have received a copy of the GNU Affero General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
-
 #include <arpa/inet.h>
 #include <assert.h>
 #include <fstream>
@@ -85,11 +66,6 @@ time_t pending_reg_timeout = 0;
 
 char srtla_id[SRTLA_ID_LEN];
 
-/*
-
-Async I/O support
-
-*/
 fd_set active_fds;
 int max_act_fd = -1;
 
@@ -113,11 +89,6 @@ int remove_active_fd(int fd) {
   return 0;
 }
 
-/*
-
-srtla registration helpers
-
-*/
 int send_reg1(conn_t *c) {
   if (c->fd < 0)
     return -1;
@@ -147,11 +118,6 @@ int send_reg2(conn_t *c) {
   return (ret == SRTLA_TYPE_REG2_LEN) ? 0 : -1;
 }
 
-/*
-
-Handling code for packets coming from the SRT caller
-
-*/
 void reg_pkt(conn_t *c, int32_t packet) {
   spdlog::debug("{} ({}) register packet {} at idx {}", print_addr(&c->src),
                 fmt::ptr(c), packet, c->pkt_idx);
@@ -181,15 +147,6 @@ conn_t *select_conn() {
   assert(get_seconds(&t) == 0);
 
   for (conn_t *c = conns; c != NULL; c = c->next) {
-    /* If we have some very slow links, we may be better off ignoring them
-       However, we'd probably need to periodically re-probe them, otherwise
-       a link disabled due to a momentary glitch might not ever get enabled
-       again unless all the remaining links suffered from high packet loss
-       at some point. */
-    /*if (c->window < max_window / 5) {
-      c->window++;
-      continue;
-    }*/
 
     if (conn_timed_out(c, t)) {
       spdlog::debug("{} ({}): is timed out, ignoring it", print_addr(&c->src),
@@ -225,9 +182,6 @@ void handle_srt_data(int fd) {
         reg_pkt(c, sn);
       }
     } else {
-      /* If sending the packet fails, adjust the timestamp to disable the link
-         until a reconnection is confirmed. 1 so connection_housekeeping()
-         prints its message */
       c->last_rcvd = 1;
       spdlog::error("{} ({}): sendto() failed, disabling the connection",
                     print_addr(&c->src), fmt::ptr(c));
@@ -235,11 +189,6 @@ void handle_srt_data(int fd) {
   }
 }
 
-/*
-
-Handling code for packets coming from the receiver
-
-*/
 int get_pkt_idx(int idx, int increment) {
   idx = idx + increment;
   if (idx < 0)
@@ -255,8 +204,6 @@ void register_nak(int32_t packet) {
     for (int i = idx; i != c->pkt_idx; i = get_pkt_idx(i, -1)) {
       if (c->pkt_log[i] == packet) {
         c->pkt_log[i] = -1;
-        // It might be better to use exponential decay like this
-        // c->window = c->window * 998 / 1000;
         c->window -= WINDOW_DECR;
         c->window = max(c->window, WINDOW_MIN * WINDOW_MULT);
         spdlog::debug("{} ({}): found NAKed packet {} in the log",
@@ -297,12 +244,6 @@ void register_srtla_ack(int32_t ack) {
   }
 }
 
-/*
-  TODO after the sequence number overflows, we should probably also mark high
-  sn packets as received. However, this shouldn't normally be an issue as SRTLA
-  ACKs acknowledge each packet individually. Also, if the SRTLA ACK is lost,
-  stale entries will be overwritten soon enough as pkt_log is a circular buffer
-*/
 void conn_register_srt_ack(conn_t *c, int32_t ack) {
   int count = 0;
   int idx = get_pkt_idx(c->pkt_idx, -1);
@@ -334,14 +275,7 @@ void handle_srtla_data(conn_t *c) {
 
   uint16_t packet_type = get_srt_type(buf, n);
 
-  /* Handling NGPs separately because we don't want them to update last_rcvd
-     Otherwise they could be keeping failed connections marked active */
   if (packet_type == SRTLA_TYPE_REG_NGP) {
-    /* Only process NGPs if:
-     * we don't have any established connections
-     * and we don't already have a pending REG1->REG2 exhange in flight
-     * and we don't have any pending REG2->REG3 exchanges in flight
-     */
     if (active_connections == 0 && pending_reg2_conn == NULL &&
         ts > pending_reg_timeout) {
       if (send_reg1(c) == 0) {
@@ -364,7 +298,6 @@ void handle_srtla_data(conn_t *c) {
                    fmt::ptr(c));
       memcpy(srtla_id, id, SRTLA_ID_LEN);
 
-      /* Broadcast REG2 */
       for (conn_t *i = conns; i != NULL; i = i->next) {
         send_reg2(i);
       }
@@ -403,7 +336,6 @@ void handle_srtla_data(conn_t *c) {
     break;
   }
 
-  // srtla packets below, don't send to SRT
   case SRTLA_TYPE_ACK: {
     uint32_t *acks = (uint32_t *)buf;
     for (int i = 1; i < n / 4; i++) {
@@ -415,7 +347,7 @@ void handle_srtla_data(conn_t *c) {
   }
   case SRTLA_TYPE_KEEPALIVE:
     spdlog::debug("{} ({}): got a keepalive", print_addr(&c->src), fmt::ptr(c));
-    return; // don't send to SRT
+    return;
 
   case SRTLA_TYPE_REG3:
     has_connected = 1;
@@ -423,16 +355,11 @@ void handle_srtla_data(conn_t *c) {
     spdlog::info("{} ({}): connection established", print_addr(&c->src),
                  fmt::ptr(c));
     return;
-  } // switch
+  }
 
   sendto(listenfd, &buf, n, 0, &srt_addr, addr_len);
 }
 
-/*
-
-Connection and socket management
-
-*/
 conn_t *conn_find_by_src(struct sockaddr *src) {
   for (conn_t *c = conns; c != NULL; c = c->next) {
     if (memcmp(src, &c->src, sizeof(*src)) == 0) {
@@ -530,7 +457,6 @@ int open_socket(conn_t *c, int quiet) {
     c->fd = -1;
   }
 
-  // Set up the socket
   int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
   if (fd < 0) {
     spdlog::error("Failed to open a socket");
@@ -543,7 +469,6 @@ int open_socket(conn_t *c, int quiet) {
     goto err;
   }
 
-  // Bind it to the source address
   ret = bind(fd, &c->src, sizeof(c->src));
   if (ret != 0) {
     if (!quiet) {
@@ -564,7 +489,6 @@ err:
 }
 
 int open_conns(const char *host, const char *port) {
-  // Check that we can actually open & bind at least one socket
   int opened = 0;
   for (conn_t *c = conns; c != NULL; c = c->next) {
     if (open_socket(c, 0) == 0) {
@@ -574,11 +498,6 @@ int open_conns(const char *host, const char *port) {
   return opened;
 }
 
-/*
-
-Connection housekeeping
-
-*/
 void set_srtla_addr(struct addrinfo *addr) {
   memcpy(&srtla_addr, addr->ai_addr, addr->ai_addrlen);
   spdlog::info("Trying to connect to {}...", print_addr(&srtla_addr));
@@ -587,16 +506,12 @@ void set_srtla_addr(struct addrinfo *addr) {
 void send_keepalive(conn_t *c) {
   spdlog::debug("{} ({}): sending keepalive", print_addr(&c->src), fmt::ptr(c));
   uint16_t pkt = htobe16(SRTLA_TYPE_KEEPALIVE);
-  // ignoring the result on purpose
   sendto(c->fd, &pkt, sizeof(pkt), 0, &srtla_addr, addr_len);
 }
 
-#define HOUSEKEEPING_INT 1000 // ms
+#define HOUSEKEEPING_INT 1000
 void connection_housekeeping() {
   static uint64_t all_failed_at = 0;
-  /* We use milliseconds here because with a seconds timer we may be
-     resending a second REG2 very soon after the first one, depending
-     on when the first execution happens within the seconds interval */
   static uint64_t last_ran = 0;
   uint64_t ms;
   assert(get_ms(&ms) == 0);
@@ -618,8 +533,6 @@ void connection_housekeeping() {
     }
 
     if (conn_timed_out(c, time)) {
-      /* When we first detect the connection having failed,
-         we reset its status and print a message */
       if (c->last_rcvd > 0) {
         spdlog::info("{} ({}): connection failed, attempting to reconnect",
                      print_addr(&c->src), fmt::ptr(c));
@@ -633,9 +546,6 @@ void connection_housekeeping() {
       }
 
       if (pending_reg2_conn == NULL) {
-        /* As the connection has timed out on our end, the receiver might have
-           garbage collected it. Try to re-establish it rather than send a
-           keepalive */
         send_reg2(c);
       } else if (pending_reg2_conn == c) {
         send_reg1(c);
@@ -643,8 +553,6 @@ void connection_housekeeping() {
       continue;
     }
 
-    /* If a connection has received data in the last CONN_TIMEOUT seconds,
-       then it's active */
     active_connections++;
 
     if ((c->last_sent + IDLE_TIME) < time) {
@@ -661,7 +569,6 @@ void connection_housekeeping() {
       spdlog::error("warning: no available connections");
     }
 
-    // Timeout when all connections have failed
     if (ms > (all_failed_at + (GLOBAL_TIMEOUT * 1000))) {
       if (has_connected) {
         spdlog::critical("Failed to re-establish any connections to {}",
@@ -672,7 +579,6 @@ void connection_housekeeping() {
       spdlog::error("Failed to establish any initial connections to {}",
                     print_addr(&srtla_addr));
 
-      // Walk through the list of resolved addresses
       if (addrs->ai_next) {
         addrs = addrs->ai_next;
         set_srtla_addr(addrs);
@@ -710,7 +616,6 @@ inline std::vector<char> get_random_bytes(size_t size) {
 
 int main(int argc, char **argv) {
   argparse::ArgumentParser args("srtla_send", VERSION);
-  // SRT_LISTEN_PORT SRTLA_HOST SRTLA_PORT BIND_IPS_FILE
   args.add_argument("listen_port")
       .help("Port to bind the SRT socket to")
       .default_value((uint16_t)5000)
@@ -752,7 +657,6 @@ int main(int argc, char **argv) {
 
   int port = args.get<uint16_t>("listen_port");
 
-  // Read a random connection group id for this session
   auto random_bytes = get_random_bytes(SRTLA_ID_LEN / 2);
   std::memcpy(srtla_id, random_bytes.data(), SRTLA_ID_LEN / 2);
 
@@ -784,7 +688,6 @@ int main(int argc, char **argv) {
     exit(EXIT_FAILURE);
   }
 
-  // Resolve the address of the receiver
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_INET;
@@ -823,7 +726,7 @@ int main(int argc, char **argv) {
           handle_srtla_data(c);
         }
       }
-    } // ret > 0
+    }
 
     info_int--;
     if (info_int == 0) {
@@ -834,5 +737,5 @@ int main(int argc, char **argv) {
       }
       info_int = LOG_PKT_INT;
     }
-  } // while(1);
+  }
 }

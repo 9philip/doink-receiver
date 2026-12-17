@@ -9,7 +9,6 @@
 #include "../receiver_config.h"
 #include "../utils/network_utils.h"
 
-
 extern "C" {
 #include "../common.h"
 }
@@ -28,7 +27,7 @@ bool conn_timed_out(const ConnectionPtr &conn, time_t ts) {
     return (conn->last_received() + CONN_TIMEOUT) < ts;
 }
 
-} // namespace
+}
 
 size_t AddrKeyHash::operator()(const AddrKey &k) const noexcept {
     return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char *>(k.b), sizeof k.b));
@@ -270,4 +269,4 @@ void ConnectionRegistry::cleanup_inactive(time_t current_time,
                   total_groups, total_connections, removed_groups, removed_connections);
 }
 
-} // namespace srtla::connection
+}

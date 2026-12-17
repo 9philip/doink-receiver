@@ -24,4 +24,4 @@ private:
     static constexpr int MAX_REPEATS = 1;
 };
 
-} // namespace srtla::utils
+}

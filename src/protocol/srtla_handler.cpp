@@ -49,7 +49,7 @@ inline bool is_duplicate_nak(ConnectionGroupPtr group, const char *buffer, int l
     return !NakDeduplicator::should_accept_nak(group->nak_cache(), hash, now_ms);
 }
 
-} // namespace
+}
 
 SRTLAHandler::SRTLAHandler(int srtla_socket,
                            connection::ConnectionRegistry &registry,
@@ -63,13 +63,11 @@ SRTLAHandler::SRTLAHandler(int srtla_socket,
       rate_limiter_(rate_limiter) {}
 
 int SRTLAHandler::process_packets(time_t ts) {
-    // Pre-allocate buffers for batch receive
     struct iovec iovecs[RECV_BATCH_SIZE];
     struct mmsghdr msgs[RECV_BATCH_SIZE];
     char bufs[RECV_BATCH_SIZE][MTU];
     struct sockaddr_storage addrs[RECV_BATCH_SIZE];
 
-    // Initialize message headers
     for (int i = 0; i < RECV_BATCH_SIZE; i++) {
         iovecs[i].iov_base = bufs[i];
         iovecs[i].iov_len = MTU;
@@ -82,7 +80,6 @@ int SRTLAHandler::process_packets(time_t ts) {
         msgs[i].msg_hdr.msg_flags = 0;
     }
 
-    // Receive multiple packets in one syscall
     int num_msgs = recvmmsg(srtla_socket_, msgs, RECV_BATCH_SIZE, MSG_DONTWAIT, nullptr);
     if (num_msgs < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -93,7 +90,6 @@ int SRTLAHandler::process_packets(time_t ts) {
 
     metrics::inc(metrics::RECV_BATCHES);
 
-    // Process each received packet
     for (int i = 0; i < num_msgs; i++) {
         int len = static_cast<int>(msgs[i].msg_len);
         if (len > 0) {
@@ -190,8 +186,6 @@ void SRTLAHandler::process_single_packet(const char *buf, int n,
                      conn->stats().packets_lost);
 
         if (conn->stats().nack_count > 5 && (group->last_quality_eval() + 1) < ts) {
-            // Trigger immediate quality evaluation for high NAK rates
-            // (timing protection in evaluator prevents excessive evaluations)
             quality::QualityEvaluator evaluator;
             evaluator.evaluate_group(group, ts);
         }
@@ -224,9 +218,6 @@ void SRTLAHandler::send_keepalive(const ConnectionPtr &conn, time_t ts) {
 }
 
 int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char *buffer, time_t ts) {
-    // Refuse registrations from a source IP that recently failed SRT auth
-    // repeatedly. Blunts a client brute forcing streamid/passphrase and stops
-    // it from churning ghost groups, without affecting honest broadcasters.
     if (rate_limiter_.is_blocked(*addr, ts)) {
         uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
         pad_sendto(srtla_socket_, &header, sizeof(header), 0,
@@ -378,7 +369,6 @@ void SRTLAHandler::register_packet(ConnectionGroupPtr group,
                                    int32_t sn) {
     int next_idx = conn->recv_index() + 1;
     if (next_idx <= 0 || next_idx > static_cast<int>(RECV_ACK_INT)) {
-        // Defensive reset if index is corrupted or out of bounds
         next_idx = 1;
     }
     conn->set_recv_index(next_idx);
@@ -418,27 +408,18 @@ void SRTLAHandler::update_connection_telemetry(const ConnectionPtr &conn,
                                                const connection_info_t &info,
                                                time_t current_time) {
     auto &stats = conn->stats();
-    
-    // Mark that this sender supports extended keepalives
-    // This flag persists for the lifetime of the connection, allowing us to
-    // distinguish extended-keepalive-capable senders from legacy senders,
-    // even when the connection is actively transmitting (and not sending keepalives).
+
     stats.sender_supports_extended_keepalives = true;
-    
-    // Update RTT with history
+
     update_rtt_history(stats, info.rtt_ms);
-    
-    // Update window metrics
+
     stats.window = info.window;
     stats.in_flight = info.in_flight;
-    
-    // Update NAK count
+
     stats.sender_nak_count = info.nak_count;
-    
-    // Update bitrate
+
     stats.sender_bitrate_bps = info.bitrate_bytes_per_sec;
-    
-    // Mark keepalive timestamp
+
     stats.last_keepalive = current_time;
 }
 
@@ -449,26 +430,20 @@ void SRTLAHandler::handle_keepalive(ConnectionGroupPtr group,
                                     int length) {
     time_t current_time = 0;
     get_seconds(&current_time);
-    
-    // ========================================================================
-    // ALWAYS parse connection info when available
-    // ========================================================================
+
     connection_info_t info;
     bool has_conn_info = parse_keepalive_conn_info(reinterpret_cast<const uint8_t *>(buffer), length, &info);
-    
+
     if (has_conn_info) {
-        // Copy values for logging to avoid packed field reference issues
         uint32_t conn_id = info.conn_id;
         int32_t window = info.window;
         int32_t in_flight = info.in_flight;
         uint32_t rtt_ms = info.rtt_ms;
         uint32_t nak_count = info.nak_count;
         double bitrate_kbits = (static_cast<double>(info.bitrate_bytes_per_sec) * 8.0) / 1000.0;
-        
-        // Store telemetry in connection stats (used by Connection Info algorithm)
+
         update_connection_telemetry(conn, info, current_time);
-        
-        // Log the detailed keepalive packet data
+
         spdlog::info(
             "  [{}:{}] [Group: {}] Per-connection keepalive: ID={}, BW: {:.2f} kbits/s, Window={}, "
             "In-flight={}, RTT={}ms, NAKs={}",
@@ -482,15 +457,11 @@ void SRTLAHandler::handle_keepalive(ConnectionGroupPtr group,
             rtt_ms,
             nak_count
         );
-        
+
 #if ENABLE_ALGO_COMPARISON
-        // ====================================================================
-        // ALGORITHM COMPARISON: Show decisions from both algorithms
-        // ====================================================================
         int error_delta = static_cast<int>(conn->stats().error_points) - static_cast<int>(conn->stats().legacy_error_points);
         int weight_delta = static_cast<int>(conn->stats().weight_percent) - static_cast<int>(conn->stats().legacy_weight_percent);
 
-        // Only log comparison if there's a meaningful difference (reduce spam)
         if (std::abs(weight_delta) >= 5 || std::abs(error_delta) >= 5) {
             spdlog::info(
                 "  [{}:{}] [ALGO_CMP] ConnInfo: Err={} W={}% | "
@@ -508,9 +479,6 @@ void SRTLAHandler::handle_keepalive(ConnectionGroupPtr group,
         }
 #endif
     } else {
-        // No connection info in keepalive packet - quality evaluation will fall back
-        // to receiver-only metrics (bandwidth + packet loss) for this connection.
-        // This happens when the sender doesn't support extended keepalives.
         spdlog::trace(
             "  [{}:{}] [Group: {}] Keepalive without sender telemetry - "
             "quality evaluation will use receiver-only metrics",
@@ -519,8 +487,7 @@ void SRTLAHandler::handle_keepalive(ConnectionGroupPtr group,
             static_cast<void *>(group.get())
         );
     }
-    
-    // Echo the keepalive back to the sender
+
     int ret = pad_sendto(srtla_socket_, buffer, length, 0,
                      reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
     if (ret != length) {
@@ -532,4 +499,4 @@ void SRTLAHandler::handle_keepalive(ConnectionGroupPtr group,
     }
 }
 
-} // namespace srtla::protocol
+}

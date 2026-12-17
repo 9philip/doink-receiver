@@ -33,7 +33,6 @@ set_target_properties(srt_static PROPERTIES
     INTERFACE_LINK_LIBRARIES "OpenSSL::Crypto;Threads::Threads")
 add_dependencies(srt_static srt_ext)
 
-# Fetch and build spdlog statically
 FetchContent_Declare(
     spdlog
     GIT_REPOSITORY https://github.com/irlserver/spdlog.git
@@ -47,8 +46,6 @@ add_library(common_obj OBJECT
     src/common.c
     src/common.h)
 
-# Everything the receiver is made of except its main(), so the test targets can
-# link the same objects.
 add_library(rec_obj OBJECT
     src/connection/connection.cpp
     src/connection/connection_group.cpp
@@ -83,16 +80,15 @@ target_link_libraries(srtla_rec PRIVATE
     spdlog::spdlog
 )
 target_compile_features(srtla_rec PRIVATE cxx_std_17)
-#target_compile_options(srtla_rec PRIVATE -Wall -Wextra)
 
 add_executable(test_metrics src/metrics/test_metrics.cpp)
 target_link_libraries(test_metrics PRIVATE rec_obj common_obj spdlog::spdlog)
-target_compile_options(test_metrics PRIVATE -UNDEBUG) # the checks are assert()s
+target_compile_options(test_metrics PRIVATE -UNDEBUG)
 
 add_executable(test_forward_policy src/protocol/test_forward_policy.cpp)
 target_include_directories(test_forward_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(test_forward_policy PRIVATE cxx_std_17)
-target_compile_options(test_forward_policy PRIVATE -UNDEBUG) # the checks are assert()s
+target_compile_options(test_forward_policy PRIVATE -UNDEBUG)
 
 add_executable(srtla_send
     src/sender.cpp
@@ -105,7 +101,6 @@ target_link_libraries(srtla_send PRIVATE
     spdlog::spdlog
 )
 target_compile_features(srtla_send PRIVATE cxx_std_17)
-#target_compile_options(srtla_send PRIVATE -Wall -Wextra)
 target_compile_definitions(srtla_send PUBLIC VERSION="${CMAKE_PROJECT_VERSION}")
 
 add_executable(doink-srt src/doink-srt.c src/doink/key.c)

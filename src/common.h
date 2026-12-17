@@ -1,27 +1,5 @@
 #pragma once
 
-/*
-    srtla_rec - SRT transport proxy with link aggregation
-
-    Copyright (C) 2020-2021 BELABOX project
-    Copyright (C) 2024 IRLToolkit Inc.
-    Copyright (C) 2024 OpenIRL
-    Copyright (C) 2025 IRLServer.com
-
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU Affero General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU Affero General Public License for more details.
-
-    You should have received a copy of the GNU Affero General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
-
 #include <stdint.h>
 #include <time.h>
 
@@ -41,7 +19,6 @@
 #define SRTLA_TYPE_REG_NGP 0x9211
 #define SRTLA_TYPE_REG_NAK 0x9212
 
-// Extended KEEPALIVE with Connection Info
 #define SRTLA_KEEPALIVE_MAGIC 0xC01F
 #define SRTLA_KEEPALIVE_STD_LEN 10
 #define SRTLA_KEEPALIVE_EXT_LEN 38
@@ -79,7 +56,6 @@ typedef struct __attribute__((__packed__)) {
   char peer_ip[16];
 } srt_handshake_t;
 
-// Extended KEEPALIVE Connection Info structure
 typedef struct __attribute__((__packed__)) {
   uint32_t conn_id;
   int32_t window;
@@ -103,10 +79,6 @@ int is_srt_ack(void *pkt, int n);
 int is_srt_nak(void *pkt, int n);
 int is_srt_shutdown(void *pkt, int n);
 
-// SRT signals a rejected handshake by setting the handshake type field to a
-// failure code (URQ_FAILURE_TYPES base). Accepted handshakes use small
-// (induction=1) or negative-as-unsigned (conclusion/agreement) values, so a
-// value in [1000, 0x80000000) reliably identifies an auth/connection refusal.
 #define SRT_REJECTION_CODE_BASE 1000
 int is_srt_handshake_reject(void *pkt, int n);
 
@@ -115,6 +87,5 @@ int is_srtla_reg1(void *pkt, int len);
 int is_srtla_reg2(void *pkt, int len);
 int is_srtla_reg3(void *pkt, int len);
 
-// Extended KEEPALIVE parsing function
 int parse_keepalive_conn_info(const uint8_t *buf, int len,
                               connection_info_t *info);

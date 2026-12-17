@@ -172,9 +172,6 @@ static SRTSOCKET forward_connect(const target_t *r) {
 
 typedef struct { sess_t *s; int gen; SRTSOCKET sock; } thread_arg;
 
-// Loss: a gap in the SRT sequence (a packet given up on) or a payload dropped here puts one marker TS packet in front of
-// the next payload to the gateway: PID 0x1FFF, payload "DKLOSS" + u32 BE, the most TS packets that can be missing. Only
-// while every payload has been whole TS packets; never on the forward to a channel's own box.
 static void loss_marker(char *p, long packets) {
   memset(p, 0xff, 188);
   p[0] = 0x47; p[1] = 0x1f; p[2] = (char)0xff; p[3] = 0x10;
@@ -347,7 +344,6 @@ static SRTSOCKET make_listener(const struct sockaddr_in *sa, int udp) {
   int rcvbuf = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_RCVBUF, &rcvbuf, sizeof rcvbuf);
   if (udp < 0) { int urcv = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_UDP_RCVBUF, &urcv, sizeof urcv); }
   if (getenv("TSBPD")) { int t = atoi(getenv("TSBPD")); srt_setsockflag(ls, SRTO_TSBPDMODE, &t, sizeof t); }
-  // A floor under the sender's latency: SRT uses the larger of the two sides, so a sender asking for more keeps its own.
   if (getenv("LATENCY_FLOOR_MS")) { int l = atoi(getenv("LATENCY_FLOOR_MS")); srt_setsockflag(ls, SRTO_RCVLATENCY, &l, sizeof l); }
   int r = udp >= 0 ? srt_bind_acquire(ls, udp) : srt_bind(ls, (const struct sockaddr *)sa, sizeof *sa);
   if (r == SRT_ERROR) { logf_("bind: %s", srt_getlasterror_str()); srt_close(ls); return SRT_INVALID_SOCK; }

@@ -58,4 +58,4 @@ private:
 
 using ConnectionPtr = std::shared_ptr<Connection>;
 
-} // namespace srtla::connection
+}

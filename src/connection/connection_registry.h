@@ -34,9 +34,6 @@ public:
     void remove_group(const ConnectionGroupPtr &group);
     void add_connection(const ConnectionGroupPtr &group, const ConnectionPtr &conn);
 
-    // Evicts the oldest group that registered but never forwarded real SRT data
-    // (no connections, no traffic). Returns true if one was evicted. Used to
-    // admit a legitimate registration when the table is full of ghost groups.
     bool evict_oldest_pending_group();
 
     ConnectionGroupPtr find_group_by_id(const char *id);
@@ -66,4 +63,4 @@ private:
     std::unordered_map<AddrKey, std::size_t, AddrKeyHash> per_ip_;
 };
 
-} // namespace srtla::connection
+}

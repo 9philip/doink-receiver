@@ -98,4 +98,4 @@ void ConnectionGroup::remove_socket_info_file() const {
     spdlog::info("[Group: {}] Removed SRTLA socket info file", static_cast<const void *>(this));
 }
 
-} // namespace srtla::connection
+}
