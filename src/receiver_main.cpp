@@ -162,15 +162,21 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  // Dual-stack where the kernel has IPv6; IPv4 alone where it does not.
+  bool dual_stack = true;
   int srtla_sock = socket(AF_INET6, SOCK_DGRAM, 0);
+  if (srtla_sock < 0 && errno == EAFNOSUPPORT) {
+    dual_stack = false;
+    srtla_sock = socket(AF_INET, SOCK_DGRAM, 0);
+  }
   if (srtla_sock < 0) {
     spdlog::critical("SRTLA socket creation failed");
     return EXIT_FAILURE;
   }
 
   int v6only = 0;
-  if (setsockopt(srtla_sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only,
-                 sizeof(v6only)) < 0) {
+  if (dual_stack && setsockopt(srtla_sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only,
+                               sizeof(v6only)) < 0) {
     spdlog::critical("Failed to set IPV6_V6ONLY option");
     return EXIT_FAILURE;
   }
@@ -191,8 +197,14 @@ int main(int argc, char **argv) {
   listen_addr.sin6_family = AF_INET6;
   listen_addr.sin6_addr = in6addr_any;
   listen_addr.sin6_port = htons(srtla_port);
-  if (bind(srtla_sock, reinterpret_cast<const struct sockaddr *>(&listen_addr),
-           sizeof(listen_addr)) < 0) {
+  struct sockaddr_in listen_addr4 {};
+  listen_addr4.sin_family = AF_INET;
+  listen_addr4.sin_addr.s_addr = htonl(INADDR_ANY);
+  listen_addr4.sin_port = htons(srtla_port);
+  int bound = dual_stack
+                  ? bind(srtla_sock, reinterpret_cast<const struct sockaddr *>(&listen_addr), sizeof(listen_addr))
+                  : bind(srtla_sock, reinterpret_cast<const struct sockaddr *>(&listen_addr4), sizeof(listen_addr4));
+  if (bound < 0) {
     spdlog::critical("SRTLA socket bind failed");
     return EXIT_FAILURE;
   }
