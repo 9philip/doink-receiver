@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "../connection/connection_registry.h"
+#include "../protocol/srtla_ack.h"
 #include "../receiver_config.h"
 #include "bridge.h"
 #include "cookie.h"
@@ -174,6 +175,19 @@ int main() {
     assert(out.size() == 1 && out[0].id == 0x12345 && out[0].len == 80 && out[0].data[16] == 16);
     assert(bridge.take().empty());
     close(ep);
+
+    char doink_id[SRTLA_ID_LEN] = "doink-srtla/1";
+    assert(protocol::is_doink_group_id(doink_id));
+    doink_id[12] = '2';
+    assert(!protocol::is_doink_group_id(doink_id));
+    uint32_t log[RECV_ACK_INT];
+    for (uint32_t i = 0; i < RECV_ACK_INT; i++) log[i] = htobe32(100 + i);
+    srtla_ack_pkt ack {};
+    assert(protocol::build_srtla_ack(ack, log, 2) == 32);
+    assert(be32toh(ack.type) == SRTLA_TYPE_ACK << 16);
+    assert(be32toh(ack.acks[0]) == 100 && be32toh(ack.acks[1]) == 101 && be32toh(ack.acks[6]) == 101);
+    assert(protocol::build_srtla_ack(ack, log, RECV_ACK_INT) == 44);
+    assert(be32toh(ack.acks[9]) == 109);
 
     std::cout << "test_doink: ok" << std::endl;
     return 0;

@@ -247,7 +247,7 @@ int main(int argc, char **argv) {
   time_t link_stats_at = 0;
   while (true) {
     struct epoll_event events[MAX_EPOLL_EVENTS];
-    int eventcnt = epoll_wait(epoll_fd, events, MAX_EPOLL_EVENTS, 1000);
+    int eventcnt = epoll_wait(epoll_fd, events, MAX_EPOLL_EVENTS, 10);
 
     time_t ts = 0;
     if (get_seconds(&ts) != 0) {
@@ -278,6 +278,7 @@ int main(int argc, char **argv) {
       }
     }
 
+    srtla_handler.flush_acks();
     registry.cleanup_inactive(ts, keepalive_callback);
     rate_limiter.cleanup(ts);
     if (in_process && !link_stats.empty() && ts - link_stats_at >= 2) {

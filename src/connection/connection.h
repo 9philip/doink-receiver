@@ -42,6 +42,9 @@ public:
     uint32_t sender_capabilities() const { return sender_capabilities_; }
     void set_sender_capabilities(uint32_t caps) { sender_capabilities_ = caps; }
 
+    uint64_t last_ack_ms() const { return last_ack_ms_; }
+    void set_last_ack_ms(uint64_t ms) { last_ack_ms_ = ms; }
+
 private:
     struct sockaddr_storage addr_ {};
     time_t last_rcvd_ = 0;
@@ -54,6 +57,7 @@ private:
 
     bool extensions_negotiated_ = false;
     uint32_t sender_capabilities_ = 0;
+    uint64_t last_ack_ms_ = 0;
 };
 
 using ConnectionPtr = std::shared_ptr<Connection>;

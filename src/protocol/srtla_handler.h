@@ -20,6 +20,7 @@ public:
 
     int process_packets(time_t ts);
     void send_keepalive(const connection::ConnectionPtr &conn, time_t ts);
+    void flush_acks();
 
 private:
     void process_single_packet(const char *buf, int len,
@@ -31,6 +32,8 @@ private:
     void register_packet(connection::ConnectionGroupPtr group,
                          const connection::ConnectionPtr &conn,
                          int32_t sn);
+    void send_ack(const connection::ConnectionGroupPtr &group, const connection::ConnectionPtr &conn,
+                  uint64_t now_ms);
 
     void handle_keepalive(connection::ConnectionGroupPtr group,
                           const connection::ConnectionPtr &conn,

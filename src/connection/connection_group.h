@@ -37,6 +37,9 @@ public:
     void mark_established() { established_ = true; }
     void demote(time_t ts) { established_ = false; key_ok_ = false; created_at_ = ts; }
 
+    bool doink_sender() const { return doink_sender_; }
+    void set_doink_sender() { doink_sender_ = true; }
+
     bool key_ok() const { return key_ok_; }
     void set_key_ok() { key_ok_ = true; }
 
@@ -76,6 +79,7 @@ private:
     time_t created_at_ = 0;
     bool established_ = false;
     bool key_ok_ = false;
+    bool doink_sender_ = false;
     struct sockaddr_storage origin_ {};
     int srt_sock_ = -1;
     uint32_t downstream_id_ = 0;

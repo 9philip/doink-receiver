@@ -3,6 +3,7 @@
 #endif
 #include "srtla_handler.h"
 #include "pad_sendto.h"
+#include "srtla_ack.h"
 
 #include <arpa/inet.h>
 #include <cmath>
@@ -287,6 +288,9 @@ ConnectionGroupPtr SRTLAHandler::admit_group(const struct sockaddr_storage *addr
     std::array<char, SRTLA_ID_LEN> full_id;
     std::memcpy(full_id.data(), id, SRTLA_ID_LEN);
     auto group = std::make_shared<srtla::connection::ConnectionGroup>(full_id, *addr, ts);
+    if (is_doink_group_id(id)) {
+        group->set_doink_sender();
+    }
     registry_.add_group(group);
     spdlog::info("[{}:{}] [Group: {}] Group registered",
                  print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
@@ -374,27 +378,45 @@ void SRTLAHandler::register_packet(ConnectionGroupPtr group,
     conn->set_recv_index(next_idx);
     conn->recv_log()[static_cast<std::size_t>(next_idx - 1)] = htobe32(sn);
 
-    if (conn->recv_index() == static_cast<int>(RECV_ACK_INT)) {
-        srtla_ack_pkt ack {};
-        ack.type = htobe32(SRTLA_TYPE_ACK << 16);
-        std::memcpy(&ack.acks, conn->recv_log().data(), sizeof(uint32_t) * conn->recv_log().size());
+    uint64_t now_ms = 0;
+    if (group->doink_sender()) {
+        get_ms(&now_ms);
+    }
+    if (conn->recv_index() == static_cast<int>(RECV_ACK_INT) ||
+        (group->doink_sender() && now_ms - conn->last_ack_ms() >= kDoinkAckIntervalMs)) {
+        send_ack(group, conn, now_ms);
+    }
+}
 
-        int ret = pad_sendto(srtla_socket_, &ack, sizeof(ack), 0,
-                         reinterpret_cast<const struct sockaddr *>(&conn->address()), kAddrLen);
-        if (ret != sizeof(ack)) {
-            metrics::inc(metrics::SEND_ERR_ACK);
-            spdlog::error("[{}:{}] [Group: {}] Failed to send the SRTLA ACK",
-                          print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
-                          port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
-                          static_cast<void *>(group.get()));
-        } else {
-            spdlog::trace("[{}:{}] [Group: {}] Sent SRTLA ACK",
-                          print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
-                          port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
-                          static_cast<void *>(group.get()));
+void SRTLAHandler::flush_acks() {
+    uint64_t now_ms = 0;
+    get_ms(&now_ms);
+    for (auto &group : registry_.groups()) {
+        if (!group->doink_sender()) {
+            continue;
         }
+        for (auto &conn : group->connections()) {
+            if (conn->recv_index() > 0 && now_ms - conn->last_ack_ms() >= kDoinkAckIntervalMs) {
+                send_ack(group, conn, now_ms);
+            }
+        }
+    }
+}
 
-        conn->set_recv_index(0);
+void SRTLAHandler::send_ack(const ConnectionGroupPtr &group, const ConnectionPtr &conn, uint64_t now_ms) {
+    srtla_ack_pkt ack {};
+    int length = build_srtla_ack(ack, conn->recv_log().data(), conn->recv_index());
+    conn->set_recv_index(0);
+    conn->set_last_ack_ms(now_ms);
+
+    int ret = pad_sendto(srtla_socket_, &ack, static_cast<size_t>(length), 0,
+                         reinterpret_cast<const struct sockaddr *>(&conn->address()), kAddrLen);
+    if (ret != length) {
+        metrics::inc(metrics::SEND_ERR_ACK);
+        spdlog::error("[{}:{}] [Group: {}] Failed to send the SRTLA ACK",
+                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
+                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(&conn->address()))),
+                      static_cast<void *>(group.get()));
     }
 }
 
