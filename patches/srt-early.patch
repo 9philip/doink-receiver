@@ -1,0 +1,76 @@
+diff --git a/srtcore/buffer_rcv.cpp b/srtcore/buffer_rcv.cpp
+index e74d48c0..cb9015f0 100644
+--- a/srtcore/buffer_rcv.cpp
++++ b/srtcore/buffer_rcv.cpp
+@@ -674,6 +674,8 @@ int CRcvBuffer::getRcvDataSize(int& bytes, int& timespan) const
+     return m_iPktsCount;
+ }
+ 
++bool CRcvBuffer::s_bEarly = false;
++
+ CRcvBuffer::PacketInfo CRcvBuffer::getFirstValidPacketInfo() const
+ {
+     const int end_pos = incPos(m_iStartPos, m_iMaxPosOff);
+@@ -684,7 +686,8 @@ CRcvBuffer::PacketInfo CRcvBuffer::getFirstValidPacketInfo() const
+             continue;
+ 
+         const CPacket& packet = packetAt(i);
+-        const PacketInfo info = { packet.getSeqNo(), i != m_iStartPos, getPktTsbPdTime(packet.getMsgTimeStamp()) };
++        const bool now = s_bEarly && i == m_iStartPos; // (a time that is not zero, which would mean none, and is long past)
++        const PacketInfo info = { packet.getSeqNo(), i != m_iStartPos, now ? time_point(steady_clock::duration(1)) : getPktTsbPdTime(packet.getMsgTimeStamp()) };
+         return info;
+     }
+ 
+diff --git a/srtcore/buffer_rcv.h b/srtcore/buffer_rcv.h
+index c5fca428..0d48092e 100644
+--- a/srtcore/buffer_rcv.h
++++ b/srtcore/buffer_rcv.h
+@@ -185,6 +185,9 @@ public:
+     ///                   IF skipseqno == -1, no missing packet but 1st not ready to play.
+     PacketInfo getFirstValidPacketInfo() const;
+ 
++    /// srt_rcv_early(). Set before any socket exists.
++    static bool s_bEarly;
++
+     PacketInfo getFirstReadablePacketInfo(time_point time_now) const;
+ 
+     /// @brief Get the sequence number of the first packet that can't be read
+diff --git a/srtcore/core.cpp b/srtcore/core.cpp
+index eca2b206..02762446 100644
+--- a/srtcore/core.cpp
++++ b/srtcore/core.cpp
+@@ -5559,7 +5559,7 @@ void * srt::CUDT::tsbpd(void* param)
+              * Buffer at head of queue is not ready to play.
+              * Schedule wakeup when it will be.
+              */
+-            self->m_bTsbPdNeedsWakeup = false;
++            self->m_bTsbPdNeedsWakeup = CRcvBuffer::s_bEarly; // (the packet it waits behind may come before then)
+             HLOGC(tslog.Debug,
+                   log << self->CONID() << "tsbpd: FUTURE PACKET seq=" << info.seqno
+                       << " T=" << FormatTime(tsNextDelivery) << " - waiting " << FormatDuration<DUNIT_MS>(timediff));
+diff --git a/srtcore/srt.h b/srtcore/srt.h
+index 18fc42d1..968b0635 100644
+--- a/srtcore/srt.h
++++ b/srtcore/srt.h
+@@ -870,6 +870,9 @@ SRT_API int srt_bistats(SRTSOCKET u, SRT_TRACEBSTATS * perf, int clear, int inst
+ 
+ // Socket Status (for problem tracking)
+ SRT_API SRT_SOCKSTATUS srt_getsockstate(SRTSOCKET u);
++// Every receiver in this process hands over a packet as soon as nothing before it is missing, not at its play time. One
++// behind a hole still waits for its play time, so what is lost can be sent again until then. Nothing on the wire changes.
++SRT_API void srt_rcv_early(int on);
+ 
+ SRT_API int srt_epoll_create(void);
+ SRT_API int srt_epoll_clear_usocks(int eid);
+diff --git a/srtcore/srt_c_api.cpp b/srtcore/srt_c_api.cpp
+index aa87b6ee..a5f037bd 100644
+--- a/srtcore/srt_c_api.cpp
++++ b/srtcore/srt_c_api.cpp
+@@ -270,6 +270,7 @@ int srt_bstats(SRTSOCKET u, SRT_TRACEBSTATS * perf, int clear) { return CUDT::bs
+ int srt_bistats(SRTSOCKET u, SRT_TRACEBSTATS * perf, int clear, int instantaneous) { return CUDT::bstats(u, perf, 0!=  clear, 0!= instantaneous); }
+ 
+ SRT_SOCKSTATUS srt_getsockstate(SRTSOCKET u) { return SRT_SOCKSTATUS((int)CUDT::getsockstate(u)); }
++void srt_rcv_early(int on) { CRcvBuffer::s_bEarly = on != 0; }
+ 
+ // event mechanism
+ int srt_epoll_create() { return CUDT::epoll_create(); }

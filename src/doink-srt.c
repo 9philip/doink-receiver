@@ -113,13 +113,26 @@ static void end_session(sess_t *s, const char *why) {
   if (s->fwd != SRT_INVALID_SOCK) { srt_close(s->fwd); s->fwd = SRT_INVALID_SOCK; }
 }
 
-static int gateway_connect(const char *key) {
+// EARLY=1: what an encoder sent goes to the gateway as soon as it is whole, not after SRT's latency (srt_rcv_early). The
+// gateway then has to hold it for as long as a lost packet may take, so it is told how long that is, and what the encoder
+// itself asked for: where that is less than LATENCY_FLOOR_MS the two differ.
+static int early = 0, latency_floor = 0;
+
+static int gateway_line(const char *key, SRTSOCKET sock, char *out, size_t size) {
+  int agreed = 0, own = 0, len = sizeof agreed;
+  if (!early || srt_getsockflag(sock, SRTO_RCVLATENCY, &agreed, &len) == SRT_ERROR || agreed <= 0) return snprintf(out, size, "%s\n", key);
+  len = sizeof own;
+  if (agreed > latency_floor || srt_getsockflag(sock, SRTO_PEERLATENCY, &own, &len) == SRT_ERROR || own <= 0 || own > agreed) own = agreed;
+  return snprintf(out, size, "%s %d %d\n", key, agreed, own);
+}
+
+static int gateway_connect(const char *key, SRTSOCKET sock) {
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
   struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
   strncpy(a.sun_path, gateway_path, sizeof a.sun_path - 1);
   int sz = 4 * 1024 * 1024; setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
-  char line[KEY_MAX + 1]; int n = snprintf(line, sizeof line, "%s\n", key);
+  char line[KEY_MAX + 32]; int n = gateway_line(key, sock, line, sizeof line);
   if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0 || write(fd, line, n) != n) { close(fd); return -1; }
   fcntl(fd, F_SETFL, O_NONBLOCK);
   return fd;
@@ -170,6 +183,23 @@ static SRTSOCKET forward_connect(const target_t *r) {
   return f;
 }
 
+// Hands the gateway what it will take of the batch; what it will not stays. -1: the session is over.
+static int flush_batch(sess_t *s, int gen, const char *key, char *batch, int *batched, struct timespec *since) {
+  int over = 0;
+  pthread_mutex_lock(&lock);
+  if (s->used && s->gen == gen && s->gfd >= 0) {
+    ssize_t w = write(s->gfd, batch, *batched);
+    if (w > 0) { memmove(batch, batch + w, *batched - w); *batched -= w; if (!*batched) since->tv_sec = 0; else clock_gettime(CLOCK_MONOTONIC, since); }
+    else if (w < 0 && errno != EAGAIN) {
+      int no = gateway_refused(s->gfd);
+      if (no) refused_add(key);
+      end_session(s, no ? "gateway refused the key" : "gateway ended the publish"); s->used = 0; write_count(); over = 1;
+    }
+  } else over = 1;
+  pthread_mutex_unlock(&lock);
+  return over ? -1 : 0;
+}
+
 typedef struct { sess_t *s; int gen; SRTSOCKET sock; } thread_arg;
 
 // Loss: a gap in the SRT sequence (a packet given up on) or a payload dropped here puts one marker TS packet in front of
@@ -206,7 +236,7 @@ static void *session_thread(void *arg) {
     target_t r; int forwarded = forward_lookup(key, &r);
     int gfd = -1; const char *fail = NULL;
     if (forwarded) { fwd = forward_connect(&r); if (fwd == SRT_INVALID_SOCK) fail = "forward target unreachable, closing the publisher"; }
-    else { gfd = gateway_connect(key); if (gfd < 0) fail = "gateway unreachable, closing the publisher"; }
+    else { gfd = gateway_connect(key, sock); if (gfd < 0) fail = "gateway unreachable, closing the publisher"; }
     pthread_mutex_lock(&lock);
     mine = s->used && s->gen == gen;
     if (mine && fail) { end_session(s, fail); s->used = 0; write_count(); }
@@ -246,26 +276,19 @@ static void *session_thread(void *arg) {
         break;
       }
     }
+    // The gateway is behind, or was handed seconds of a stream at once: what comes next stays in SRT's own buffer meanwhile.
+    if (gfd >= 0 && batched + 188 + (int)sizeof buf > (int)sizeof batch) {
+      struct pollfd pf = { gfd, POLLOUT, 0 };
+      poll(&pf, 1, 100);
+      if (flush_batch(s, gen, mykey, batch, &batched, &firstAt) < 0) break;
+      if (batched + 188 + (int)sizeof buf > (int)sizeof batch) continue;
+    }
     SRT_MSGCTRL mc = srt_msgctrl_default;
     int n = srt_recvmsg2(sock, buf, sizeof buf, &mc);
     if (batched) {
       struct timespec now2; clock_gettime(CLOCK_MONOTONIC, &now2);
       long waited = (now2.tv_sec - firstAt.tv_sec) * 1000 + (now2.tv_nsec - firstAt.tv_nsec) / 1000000;
-      if (n == SRT_ERROR || n + batched > batch_max || waited >= 10) {
-        int fail = 0;
-        pthread_mutex_lock(&lock);
-        if (s->used && s->gen == gen && s->gfd >= 0) {
-          ssize_t w = write(s->gfd, batch, batched);
-          if (w > 0) { memmove(batch, batch + w, batched - w); batched -= w; if (!batched) firstAt.tv_sec = 0; else clock_gettime(CLOCK_MONOTONIC, &firstAt); }
-          else if (w < 0 && errno != EAGAIN) {
-            int no = gateway_refused(s->gfd);
-            if (no) refused_add(mykey);
-            end_session(s, no ? "gateway refused the key" : "gateway ended the publish"); s->used = 0; write_count(); fail = 1;
-          }
-        } else fail = 1;
-        pthread_mutex_unlock(&lock);
-        if (fail) break;
-      }
+      if ((n == SRT_ERROR || n + batched > batch_max || waited >= 10) && flush_batch(s, gen, mykey, batch, &batched, &firstAt) < 0) break;
     }
     if (n == SRT_ERROR) {
       int e = srt_getlasterror(NULL);
@@ -348,7 +371,7 @@ static SRTSOCKET make_listener(const struct sockaddr_in *sa, int udp) {
   if (udp < 0) { int urcv = 16 * 1024 * 1024; srt_setsockflag(ls, SRTO_UDP_RCVBUF, &urcv, sizeof urcv); }
   if (getenv("TSBPD")) { int t = atoi(getenv("TSBPD")); srt_setsockflag(ls, SRTO_TSBPDMODE, &t, sizeof t); }
   // A floor under the sender's latency: SRT uses the larger of the two sides, so a sender asking for more keeps its own.
-  if (getenv("LATENCY_FLOOR_MS")) { int l = atoi(getenv("LATENCY_FLOOR_MS")); srt_setsockflag(ls, SRTO_RCVLATENCY, &l, sizeof l); }
+  if (latency_floor > 0) srt_setsockflag(ls, SRTO_RCVLATENCY, &latency_floor, sizeof latency_floor);
   int r = udp >= 0 ? srt_bind_acquire(ls, udp) : srt_bind(ls, (const struct sockaddr *)sa, sizeof *sa);
   if (r == SRT_ERROR) { logf_("bind: %s", srt_getlasterror_str()); srt_close(ls); return SRT_INVALID_SOCK; }
   srt_listen_callback(ls, listen_cb, NULL);
@@ -365,8 +388,11 @@ static int setup(void) {
   if (getenv("FORWARD_LATENCY_MS")) fwd_latency = atoi(getenv("FORWARD_LATENCY_MS"));
   if (getenv("KEY_SECRET_FILE") && *getenv("KEY_SECRET_FILE") && doink_key_load(getenv("KEY_SECRET_FILE")) != 0) { logf_("cannot read KEY_SECRET_FILE"); return -1; }
   for (int i = 0; i < MAX_SESS; i++) { sessions[i].sock = SRT_INVALID_SOCK; sessions[i].gfd = -1; sessions[i].fwd = SRT_INVALID_SOCK; }
+  if (getenv("LATENCY_FLOOR_MS")) latency_floor = atoi(getenv("LATENCY_FLOOR_MS"));
+  early = getenv("EARLY") && atoi(getenv("EARLY")) != 0;
   srt_startup();
   srt_setloglevel(LOG_ERR);
+  srt_rcv_early(early);
   eid = srt_epoll_create();
   int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
   if (listen_addr && *listen_addr) {

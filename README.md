@@ -69,6 +69,11 @@ srtla_rec runs as a proxy between SRTla clients and an SRT server:
 - `--max_groups_per_ip N`: Groups one source address (IPv6 /64) may hold, 0 for no limit (default: 0)
 - `--pending_lifetime SECONDS`: How long a group may wait for the SRT server to accept it (default: 10)
 
+With `--srt_listen`, two environment variables say how a stream is handed to the gateway:
+
+- `EARLY=1`: A packet is handed over as soon as nothing before it is missing, instead of after SRT's latency (`patches/srt-early.patch`). One behind a lost packet still waits for it, for the whole latency. Nothing changes on the wire. The gateway's first line is then `<key> <latency> <latency the sender asked for>`, and it is the gateway's job to hold the stream for that long
+- `LATENCY_FLOOR_MS=N`: The least latency a connection gets, whatever its sender asks for (a sender that asks for more keeps its own)
+
 ### Example
 
 ```bash

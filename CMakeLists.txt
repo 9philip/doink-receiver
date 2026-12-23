@@ -13,7 +13,7 @@ ExternalProject_Add(srt_ext
     GIT_TAG v1.5.4
     GIT_SHALLOW TRUE
     UPDATE_COMMAND ""
-    PATCH_COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/srt-ext-channel.patch
+    PATCH_COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/srt-ext-channel.patch ${CMAKE_CURRENT_SOURCE_DIR}/patches/srt-early.patch
     CMAKE_ARGS
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -DCMAKE_BUILD_TYPE=Release
